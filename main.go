@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
-	"github.com/cloakscn/crypto-exchange/orderbook"
+	"github.com/cloakscn/crypto-exchange/engine"
 	"github.com/labstack/echo"
 )
 
@@ -23,34 +25,35 @@ func main() {
 	e.Start(":3000")
 }
 
-type OrderType string
+type OrderType = engine.OrderType
 
 func httpErrorHandler(err error, c echo.Context) {
 	fmt.Println(err)
 }
 
 const (
-	MarketOrder OrderType = "MARKET"
-	LimitOrder  OrderType = "LIMIT"
+	MarketOrder = engine.MarketOrder
+	LimitOrder  = engine.LimitOrder
 )
 
-type Market string
+type Market = engine.Market
 
 const (
-	MarketETH Market = "ETH"
+	MarketETH = engine.MarketETH
 )
 
 type Exchange struct {
-	orderbooks map[Market]*orderbook.Orderbook
+	engine *engine.Engine
 }
 
 func NewExchange() *Exchange {
-	orderbooks := make(map[Market]*orderbook.Orderbook)
-	orderbooks[MarketETH] = orderbook.NewOrderbook()
-
 	return &Exchange{
-		orderbooks: orderbooks,
+		engine: engine.NewEngine(),
 	}
+}
+
+func (ex *Exchange) Close() {
+	ex.engine.Close()
 }
 
 type PlaceOrderReq struct {
@@ -67,6 +70,17 @@ type MatchedOrder struct {
 	Size  float64 `json:"size"`
 }
 
+func errorStatus(err error) int {
+	if errors.Is(err, engine.ErrEngineClosed) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusBadRequest
+}
+
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 	var placeOrderReq PlaceOrderReq
 
@@ -74,46 +88,51 @@ func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 		return c.JSON(http.StatusExpectationFailed, nil)
 	}
 
-	market := Market(placeOrderReq.Market)
-	ob := ex.orderbooks[market]
-	order := orderbook.NewOrder(placeOrderReq.Bid, placeOrderReq.Size)
-
 	switch placeOrderReq.Type {
-	case LimitOrder:
-		ob.PlaceLimitOrder(placeOrderReq.Price, order)
-		return c.JSON(200, map[string]any{
-			"msg": "limit order placed",
-		})
-	case MarketOrder:
-		matches := ob.PlaceMarketOrder(order)
-		matchOrders := make([]*MatchedOrder, len(matches))
-
-		isBid := false
-		if order.Bid {
-			isBid = true
-		}
-
-		for i := 0; i < len(matchOrders); i++ {
-			id := matches[i].Bid.Id
-			if isBid {
-				id = matches[i].Ask.Id
-			}
-
-			matchOrders[i] = &MatchedOrder{
-				Id:    id,
-				Price: matches[i].Price,
-				Size:  matches[i].SizeFilled,
-			}
-		}
-
-		return c.JSON(200, map[string]any{
-			"matches": matchOrders,
-		})
+	case LimitOrder, MarketOrder:
 	default:
 		return c.JSON(http.StatusExpectationFailed, map[string]any{
 			"msg": "invalid order type",
 		})
 	}
+
+	reply, err := ex.engine.Submit(c.Request().Context(), engine.Command{
+		Type: engine.CmdPlaceOrder,
+		Place: &engine.PlaceOrderArgs{
+			Type:   placeOrderReq.Type,
+			Bid:    placeOrderReq.Bid,
+			Size:   placeOrderReq.Size,
+			Price:  placeOrderReq.Price,
+			Market: placeOrderReq.Market,
+		},
+	})
+	if err != nil {
+		if isContextError(err) {
+			return err
+		}
+		return c.JSON(errorStatus(err), map[string]any{
+			"msg": err.Error(),
+		})
+	}
+
+	if placeOrderReq.Type == LimitOrder {
+		return c.JSON(200, map[string]any{
+			"msg": "limit order placed",
+		})
+	}
+
+	matchOrders := make([]*MatchedOrder, len(reply.Matches))
+	for i, match := range reply.Matches {
+		matchOrders[i] = &MatchedOrder{
+			Id:    match.ID,
+			Price: match.Price,
+			Size:  match.Size,
+		}
+	}
+
+	return c.JSON(200, map[string]any{
+		"matches": matchOrders,
+	})
 }
 
 type Order struct {
@@ -134,61 +153,74 @@ type OrderbookRep struct {
 func (ex *Exchange) handleGetBook(c echo.Context) error {
 	market := Market(c.Param("market"))
 
-	ob, ok := ex.orderbooks[market]
-	if !ok {
-		return c.JSON(http.StatusBadRequest, map[string]any{
-			"msg": "market not found",
+	reply, err := ex.engine.Submit(c.Request().Context(), engine.Command{
+		Type:    engine.CmdGetBook,
+		GetBook: &engine.GetBookArgs{Market: market},
+	})
+	if err != nil {
+		if isContextError(err) {
+			return err
+		}
+		return c.JSON(errorStatus(err), map[string]any{
+			"msg": err.Error(),
 		})
 	}
 
+	snapshot := reply.Book
 	orderbookRep := OrderbookRep{
-		TotalBidVolume: ob.BitTotalVolume(),
-		TotalAskVolume: ob.AskTotalVolume(),
-		Asks:           []*Order{},
-		Bids:           []*Order{},
+		TotalBidVolume: snapshot.TotalBidVolume,
+		TotalAskVolume: snapshot.TotalAskVolume,
+		Asks:           make([]*Order, 0, len(snapshot.Asks)),
+		Bids:           make([]*Order, 0, len(snapshot.Bids)),
 	}
 
-	for _, limit := range ob.Asks() {
-		for _, order := range limit.Orders {
-			orderbookRep.Asks = append(orderbookRep.Asks, &Order{
-				Id:        order.Id,
-				Price:     limit.Price,
-				Size:      order.Size,
-				Bid:       order.Bid,
-				Timestamp: order.Timestamp,
-			})
-		}
+	for _, order := range snapshot.Asks {
+		orderbookRep.Asks = append(orderbookRep.Asks, &Order{
+			Id:        order.ID,
+			Price:     order.Price,
+			Size:      order.Size,
+			Bid:       order.Bid,
+			Timestamp: order.Timestamp,
+		})
 	}
 
-	for _, limit := range ob.Bids() {
-		for _, order := range limit.Orders {
-			orderbookRep.Bids = append(orderbookRep.Bids, &Order{
-				Id:        order.Id,
-				Price:     limit.Price,
-				Size:      order.Size,
-				Bid:       order.Bid,
-				Timestamp: order.Timestamp,
-			})
-		}
+	for _, order := range snapshot.Bids {
+		orderbookRep.Bids = append(orderbookRep.Bids, &Order{
+			Id:        order.ID,
+			Price:     order.Price,
+			Size:      order.Size,
+			Bid:       order.Bid,
+			Timestamp: order.Timestamp,
+		})
 	}
 
 	return c.JSON(http.StatusOK, orderbookRep)
 }
 
 func (ex *Exchange) cancelOrder(c echo.Context) error {
-	idStr := c.Param("id")
-	id, _ := strconv.Atoi(idStr)
-
-	ob := ex.orderbooks[MarketETH]
-
-	order, ok := ob.Orders[int64(id)]
-	if !ok {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]any{
 			"msg": "order not found",
 		})
 	}
 
-	ob.CancelOrder(order)
+	_, err = ex.engine.Submit(c.Request().Context(), engine.Command{
+		Type: engine.CmdCancelOrder,
+		Cancel: &engine.CancelOrderArgs{
+			Market:  MarketETH,
+			OrderID: id,
+		},
+	})
+	if err != nil {
+		if isContextError(err) {
+			return err
+		}
+		return c.JSON(errorStatus(err), map[string]any{
+			"msg": err.Error(),
+		})
+	}
+
 	return c.JSON(http.StatusOK, map[string]any{
 		"msg": "order cancelled",
 	})
