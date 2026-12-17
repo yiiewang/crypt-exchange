@@ -69,3 +69,14 @@ Stage 2 Frame 基线：32-byte header + JSON payload；Magic CXWL、format v1、
 
 ## 11. Decoder 与实施核对
 V1 Decoder 只接受历史 Schema/事件/命令/字段和 Market 非空语义。V2 要求显式 Scope、PayloadVersion、Origin 和资金字段。V2 Replay V1 历史时不补造 Account/Reservation/Journal/TradeSettled。未知版本/事件/序列缺口/非法引用均失败启动。实施前核对 EventType、CommandType、PersistedCommandResult、IdempotencyIndexKey、WAL API、时间戳单位和 Snapshot DTO；冲突先出差异表，不得改变历史编码。
+
+## 本轮契约补充（优先于本文前述冲突表述）
+### V1 幂等 Scope 与 V2 扩展
+Stage 2 的 IdempotencyScope 历史值严格保留：PLACE_LIMIT、PLACE_MARKET、CANCEL。V2 新增封闭 Scope：CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING，分别与同名 CommandType 一一对应。未知 Scope 拒绝；MIGRATION_IMPORT 是离线内部命令，不使用客户端 Idempotency Key/Result。V1 历史 Scope 的字节值和语义不得重命名或重解释。
+Stage 2 IdempotencyResult 字段及类型必须保留：ClientID、Key、Scope、RequestHash([32]byte)、ExecutionStatus、OrderID、OriginalResponseSummary(ResponseSummary{HTTPStatus,Outcome,Message})、MatchesSummary([]MatchSummary{MakerOrderID,Price,Size})、WALSequence、EventSequenceStart、EventSequenceEnd、CommandSequence、CreatedAt、ExpiresAt(*int64)、RetentionPolicy、SchemaVersion。V2 可扩展结果承载 CreditID/管理命令结果，但不得丢弃或重解释上述字段。EventBatch.IdempotencyKey 与 IdempotencyResult 成对存在的历史约束必须保留。ResponseSummary 是结构化响应摘要，不是 HTTP 原始响应字节。过期/清理行为沿用 Stage 2 已验证语义，源码未核实前不新增清理策略。
+### V2 Order 事件扩展
+V2 的 OrderAccepted、OrderRejected、OrderOpened、OrderPartiallyFilled、OrderFilled、OrderCanceled 必须显式携带 Origin(LEGACY|FUNDED)、AccountID、ReservationID；TradeExecuted 显式携带 Origin。FUNDED：AccountID>0；正常接受并进入执行的订单必须在同 Batch 建立一个 Reservation 和 Funding Journal；生命周期事件重复携带并验证相同 AccountID/ReservationID。FUNDED OrderRejected 的 ReservationID=0，且不得有 Reservation/Journal/Posting/资金事实。LEGACY 历史 V1 事件在兼容视图中 Origin=LEGACY、AccountID=0、ReservationID=0；这些零值只允许 V1 兼容层，V2 不得新建 Legacy。Maker/Taker Origin 必须一致；Legacy Trade 不得 TradeSettled，Funded Trade 必须有完整 Settlement Group。
+### 金额零值契约
+Posting.Amount、Reservation 初始/消耗/释放 Entry Amount、Trade BaseAmount/QuoteAmount、BuyerConsumedQuote、SellerConsumedBase 必须 >0。TradeSettled.BuyerReleasedQuote 与 SellerBaseReleased 是摘要字段，允许且必须显式编码为 0；BuyerReleasedQuote=0 时不生成 Released Entry。任何零金额 Posting/ReservationEntry/Reservation mutation 事件均拒绝。金额均为定点整数，溢出拒绝。
+### CREATED Entry 与 Funding Journal
+ReservationCreated 事件派生唯一 CREATED Entry，不另设第二条创建事件。Funding Journal 的 SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、ReservationID=ReservationID；Posting 为 USER USER_AVAILABLE Debit / USER USER_RESERVED Credit，Amount=InitialAmount。JournalPosted 与 ReservationCreated 通过 ID 在 Batch 末尾闭合，不依赖物理相邻顺序。

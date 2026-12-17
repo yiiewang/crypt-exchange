@@ -48,7 +48,7 @@ Posting：AccountID、LedgerAccountCode、AssetID、Direction、Amount。Account
 ## 6. Reservation
 Reservation 字段：ReservationID、AccountID、OrderID、AssetID、InitialAmount、RemainingAmount、ConsumedAmount、ReleasedAmount、Version、Status。守恒 Initial=Remaining+Consumed+Released。每个 Funded Order 恰好一个 Reservation。
 
-ReservationEntry 字段：ReservationID、EventSequence、CommandSequence、SourceType、SourceID、SourceOrdinal、MutationType、Reason、Amount、RemainingBefore/After、JournalID。只追加不修改删除。SourceType：SIMULATED_CREDIT、ORDER_FUNDING、TRADE_SETTLEMENT、ORDER_CANCELLATION；PRICE_IMPROVEMENT 是 Reason/MutationType。唯一键：(ReservationID,EventSequence)，来源唯一键：(SourceType,SourceID,SourceOrdinal)。每条 Entry 必须引用一个 Journal；Journal 最多关联一个 Reservation；一个 Journal 可对应同 Reservation 多条 Entry。CREATED：Before=0、After=Amount、Version=1；后续金额变化 Entry 使 Version+1；Entry 链连续且末值等于 Reservation.RemainingAmount。
+ReservationEntry 字段：ReservationID、EventSequence、CommandSequence、SourceType、SourceID、SourceOrdinal、MutationType、Reason、Amount、RemainingBefore/After、JournalID。只追加不修改删除。SourceType：ORDER_FUNDING、TRADE_SETTLEMENT、ORDER_CANCELLATION（SIMULATED_CREDIT 仅是 Journal/Credit 来源，不是 ReservationEntry 来源）；PRICE_IMPROVEMENT 是 Reason/MutationType。唯一键：(ReservationID,EventSequence)，来源唯一键：(SourceType,SourceID,SourceOrdinal)。每条 Entry 必须引用一个 Journal；Journal 最多关联一个 Reservation；一个 Journal 可对应同 Reservation 多条 Entry。CREATED：Before=0、After=Amount、Version=1；后续金额变化 Entry 使 Version+1；Entry 链连续且末值等于 Reservation.RemainingAmount。
 
 ## 7. 数值精度与资金预算
 JSON 边界使用 UseNumber/原始十进制文本；精度、tick/lot、正数和溢出非法必须拒绝。QuoteAmount=floor(PriceTicks*QtyUnits*QuoteScale/(PriceScale*QtyScale))，中间使用 math/big 或 checked arithmetic。
@@ -77,3 +77,9 @@ Trade 汇总与 FilledSize 一致；Orderbook 与活跃订单一致、价格优�
 
 ## 12. 实施边界
 设计批准不等于 Stage 3.1 实施授权。实施前完成源码差异核对、Schema 定稿和分阶段测试；与 Stage 2 冲突时先提交差异报告，不得静默改变历史协议。
+
+## 本轮契约补充（优先于本文前述冲突表述）
+### ReservationEntry 与模拟入账
+ReservationEntry.SourceType 封闭为 ORDER_FUNDING、TRADE_SETTLEMENT、ORDER_CANCELLATION；SIMULATED_CREDIT 不属于 ReservationEntry.SourceType。模拟入账只产生 Credit 事实与 JournalPosted，Journal.ReservationID=0，不创建 Reservation 或 ReservationEntry。ReservationCreated 唯一派生 CREATED Entry：EventSequence=ReservationCreated.EventSequence、CommandSequence=所属 Batch.CommandSequence、SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、MutationType=CREATED、Reason=ORDER_FUNDING、Amount=InitialAmount、RemainingBefore=0、RemainingAfter=InitialAmount、JournalID=FundingJournalID；Version=1。不得另写重复 CREATED 事件。
+### 唯一键
+Entry 来源唯一键为 (ReservationID,SourceType,SourceID,SourceOrdinal)，避免跨 Reservation 的相同业务来源互相冲突；Entry 主唯一键为 (ReservationID,EventSequence)。Journal 来源唯一键仍为 (JournalSourceType,SourceID,SourceOrdinal)，两个 SourceType enum 不可混用。

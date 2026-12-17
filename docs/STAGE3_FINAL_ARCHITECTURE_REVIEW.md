@@ -51,3 +51,12 @@ SIGKILL 仅证明进程崩溃，不证明 OS crash/断电/硬件缓存丢失；�
 
 ## 8. 结论与权限
 本文件是待独立审查的修订候选，不宣称 Stage 3 设计已 PASS。独立审查关闭阻断项后才可更新设计结论。即使设计通过，也不自动授予 Stage 3.1 生产代码/测试代码修改、合并 dev、部署或发布权限。
+
+## 本轮独立交叉审查补充
+必须关闭并在实现前落实以下一致性条件：
+- ReservationEntry.SourceType 不含 SIMULATED_CREDIT；模拟入账没有资金冻结生命周期，故无 ReservationEntry。
+- ReservationCreated 是 CREATED Entry 的唯一来源；Entry 的来源唯一键包含 ReservationID，Journal 来源索引独立。
+- V2 所有 Order 生命周期事件显式携带并验证 Origin/AccountID/ReservationID；不能以零值推断 LEGACY/FUNDED。
+- TradeSettled 的 BuyerReleasedQuote=0 是合法摘要值，但零金额 Posting/Entry 不合法；二者不可混淆。
+- Stage 2 幂等 Scope 和 IdempotencyResult 的字段、类型、语义逐项兼容；V2 新增 Scope 必须封闭并有 CommandType 映射。
+本补充不代表 Stage 3 设计已 PASS，也不代表生产实现或测试已执行。Stage 3.1 仍未获实施授权。

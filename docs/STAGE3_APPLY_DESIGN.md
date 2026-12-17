@@ -81,3 +81,8 @@ Live Commit 与 Replay 使用相同事件 Apply 语义。Replay 不调用 Planne
 
 ## 11. Stage 2 源码核对门槛
 实施前核对 Engine commitBatch、WAL Append/Close/NextSequence、ApplyBatch、StateStore Publish、Clone 引用拓扑、Trade pendingStage、PersistedCommandResult、IdempotencyIndexKey 和 Snapshot DTO。当前 WAL API 是否支持 AppendExpected 尚待源码验证；不得假设已支持。Stage 2 原测试保留，新增测试证明 Apply 先于 WAL。
+
+## 本轮契约补充（优先于本文前述冲突表述）
+Apply 必须拒绝 SIMULATED_CREDIT ReservationEntry；模拟入账的 Journal.ReservationID 必须为 0，且不得创建 Reservation/Entry。ReservationCreated 只派生一条 CREATED Entry，字段固定为 SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、MutationType=CREATED、Reason=ORDER_FUNDING、Amount=InitialAmount、Before=0、After=InitialAmount、Version=1、JournalID=FundingJournalID。Entry 来源唯一键按 (ReservationID,SourceType,SourceID,SourceOrdinal) 约束；Journal 来源唯一键单独按 JournalSourceType 约束。
+V2 每个订单生命周期事件必须重复并校验不可变 Origin、AccountID、ReservationID。FUNDED 正常订单 AccountID/ReservationID 非零；FUNDED REJECTED 的 ReservationID 为零且无资金事实；V1 历史 Legacy 仅由 V1 Decoder 恢复，不能从 V2 零值推断。BuyerReleasedQuote=0 是合法 Settlement 摘要值，但不得产生零金额 Entry/Posting。
+V1 幂等 Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，原样保留；V2 新增 Scope 仅 CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING。完整 Stage 2 IdempotencyResult 字段和类型不变；MIGRATION_IMPORT 不进入客户端幂等索引。

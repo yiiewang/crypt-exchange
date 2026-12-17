@@ -70,3 +70,11 @@ PASS=实际执行且断言通过；FAIL=执行失败；UNKNOWN=环境/故障模�
 
 ## 15. 分阶段门槛
 Domain/Schema → Account/Asset/Ledger → Reservation → Funded Order → Settlement → Cancel → Snapshot/Recovery → Migration → Final Verification。每阶段独立计划、授权、实施、验收；设计审查不自动授予实施权限。
+
+## 本轮新增专项断言
+1. 模拟入账只产生 Credit 与 Journal，Journal.ReservationID=0；不得产生 Reservation 或 ReservationEntry；伪造 SIMULATED_CREDIT ReservationEntry 必须拒绝。
+2. ReservationCreated 必须且只能派生一条 CREATED Entry，校验 EventSequence、CommandSequence、ORDER_FUNDING 来源、OrderID、SourceOrdinal=1、Amount/Before/After、Version=1、FundingJournalID；重复 CREATED 必须拒绝。
+3. ReservationEntry 来源唯一键按 ReservationID 作用域隔离；Journal SourceType 与 ReservationEntry SourceType 分开验证。
+4. BuyerReleasedQuote=0 时 TradeSettled 显式记录 0，但不创建零金额 Released Entry；零金额 Posting/Entry/Mutation 一律拒绝。
+5. V2 每种 Order 事件均显式 Origin/AccountID/ReservationID；Funded 生命周期归属不可变；Funded REJECTED 无 Reservation；V1 Legacy 仅由 V1 Decoder 恢复。
+6. V1 Idempotency Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，迁移后逐字段比较完整 IdempotencyResult；V2 新 Scope 使用封闭枚举，未知值拒绝。

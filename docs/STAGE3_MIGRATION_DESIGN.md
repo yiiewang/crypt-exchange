@@ -78,3 +78,7 @@ CURRENT rename 前失败：旧 CURRENT 有效。rename 成功但根目录 fsync 
 
 ## 11. 失败处置
 任何 Scanner、CRC、序列、Replay、映射、摘要或 Legacy 等价失败均终止，不跳过、不自动修复、不切换 CURRENT。目标不完整标记不可用。真实断电无法证明时标 UNKNOWN，不得标 PASS。
+
+## 本轮迁移契约补充
+迁移必须逐项保留 Stage 2 IdempotencyIndexKey=(ClientID,Scope,Key) 和完整 IdempotencyResult，包括 RequestHash、ExecutionStatus、OrderID、OriginalResponseSummary(ResponseSummary 结构)、MatchesSummary、WAL/Event/Command 序号、CreatedAt、ExpiresAt、RetentionPolicy、SchemaVersion；禁止只迁移 Key、重算 RequestHash 或重建原始响应。V1 Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，原样保留。V2 新 Scope 不得重解释历史记录。
+MIGRATION_IMPORT 是内部迁移命令，不携带 ClientID/Scope/Key/IdempotencyResult；初始化 CommandSequence=历史最大值+1。模拟入账不是迁移补账：只有后续显式授权的 SIMULATED_CREDIT 命令可产生 Credit 与 Journal，且不创建 ReservationEntry。ReservationCreated 派生 CREATED Entry 的规则必须与 Event Schema/Apply 一致。
