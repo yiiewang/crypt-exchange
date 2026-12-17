@@ -82,3 +82,19 @@ CURRENT rename 前失败：旧 CURRENT 有效。rename 成功但根目录 fsync 
 ## 本轮迁移契约补充
 迁移必须逐项保留 Stage 2 IdempotencyIndexKey=(ClientID,Scope,Key) 和完整 IdempotencyResult，包括 RequestHash、ExecutionStatus、OrderID、OriginalResponseSummary(ResponseSummary 结构)、MatchesSummary、WAL/Event/Command 序号、CreatedAt、ExpiresAt、RetentionPolicy、SchemaVersion；禁止只迁移 Key、重算 RequestHash 或重建原始响应。V1 Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，原样保留。V2 新 Scope 不得重解释历史记录。
 MIGRATION_IMPORT 是内部迁移命令，不携带 ClientID/Scope/Key/IdempotencyResult；初始化 CommandSequence=历史最大值+1。模拟入账不是迁移补账：只有后续显式授权的 SIMULATED_CREDIT 命令可产生 Credit 与 Journal，且不创建 ReservationEntry。ReservationCreated 派生 CREATED Entry 的规则必须与 Event Schema/Apply 一致。
+
+
+## 12. V1 幂等、WAL 与 V2 迁移冻结
+
+字段与兼容规则以 `STAGE3_EVENT_SCHEMA.md` 第 12 节为唯一来源。
+
+- 逐条保留 V1 IdempotencyIndexKey(ClientID,Scope,Key) 和完整 IdempotencyResult；不得重算 RequestHash、丢弃 MatchesSummary、改写 OriginalResponseSummary、修改 ExpiresAt/RetentionPolicy。V1 三个 Scope 原样保留。V2 第一版继续 permanent，不做清理。
+- MIGRATION_IMPORT 不进入在线 IdempotencyIndex，不携带 ClientID/Scope/Key；迁移身份由 MigrationID/Manifest 管理。目标 CommandSequence 从源历史最大值+1 接续。
+- Stage 2 wal.Open 在确认 torn tail 后会截断文件，禁止用于只读源扫描。Migration 必须使用只读文件描述符和独立 Scanner，不执行 Truncate/Write/Sync；记录每帧 Offset、Unix-millisecond Frame Timestamp、WALSequence、原始 Header/Payload 摘要和解码 Batch。
+- V1 历史订单只按 Legacy 兼容视图迁移，不补造 Account、Reservation、Journal、Posting、TradeSettled；不得用 SIMULATED_CREDIT 为历史订单补账。
+- 目标 WAL 必须包含完整转换后的历史前缀；Source→Target WAL/Event 映射逐条可追踪；Snapshot Cursor 指向真实 Batch 边界。
+
+
+## 13. 类型与字节编码保真
+
+迁移转换按 `STAGE3_EVENT_SCHEMA.md` 第 10/11 节的冻结类型执行。V1 RequestHash 是 Go [32]byte，JSON 为 32 个整数数组；不得误转为 Base64/hex。Frame Timestamp 为 Unix milliseconds。AssetID、Amount、Scale、SourceOrdinal 和所有序号的宽度及规范化必须逐字段校验；无法无损表示时迁移失败，不截断、不舍入。

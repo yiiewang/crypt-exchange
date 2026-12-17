@@ -60,3 +60,50 @@ SIGKILL 仅证明进程崩溃，不证明 OS crash/断电/硬件缓存丢失；�
 - TradeSettled 的 BuyerReleasedQuote=0 是合法摘要值，但零金额 Posting/Entry 不合法；二者不可混淆。
 - Stage 2 幂等 Scope 和 IdempotencyResult 的字段、类型、语义逐项兼容；V2 新增 Scope 必须封闭并有 CommandType 映射。
 本补充不代表 Stage 3 设计已 PASS，也不代表生产实现或测试已执行。Stage 3.1 仍未获实施授权。
+
+
+## 9. 最终设计冻结审查
+
+**结论：DESIGN FREEZE PASS（仅设计协议层）。**
+
+此结论只表示六份文档的架构决策、V1 兼容、V2 字段契约、账务来源、幂等语义、Apply 约束、Migration 规则和测试验收口径已经形成统一基线；不表示生产实现、测试、Snapshot、Migration 或 WAL V2 Codec 已通过。
+
+### 9.1 已冻结决策
+
+1. Stage 2 V1 EventType、CommandType、IdempotencyScope、IdempotencyIndexKey、IdempotencyResult、EventBatch 保持原语义。
+2. 幂等永久保留；V1 Engine 写 permanent/ExpiresAt=nil，Lookup 不做过期过滤，Snapshot 保留完整索引；V2 不引入清理。
+3. V2 在线 CommandType 与 Scope 使用封闭一一映射；MIGRATION_IMPORT 仅为离线迁移身份。
+4. Event Envelope Scope 与 Idempotency Scope 分离。
+5. SimulatedCredit 只产生 Credit 与 Journal，不产生 Reservation/Entry；Journal 与 ReservationEntry 使用不同 SourceType 集合。
+6. ReservationCreated 唯一派生 CREATED Entry；Funding Journal 与 Reservation 在 Batch 末尾闭合。
+7. V2 新订单一律 FUNDED，订单事件显式携带 Origin/AccountID/ReservationID；Funded REJECTED 无资金事实。
+8. 金额零值、Settlement Posting、Source 唯一键、Account.Sequence、Candidate/WAL 提交顺序形成统一契约。
+9. V1 WAL AppendExpected 尚不存在，V2 实施必须新增原子 expected 校验接口。
+10. Migration 使用独立只读 Scanner，不使用会截断 torn tail 的 wal.Open；Frame Timestamp 以 Unix milliseconds 原样保留。
+
+### 9.2 实施阻断项（不是设计待决项）
+
+- 实现 V2 EventBatch/Event DTO、严格 Decoder 和 V2 WAL Codec。
+- 实现 AppendExpected 原子 expected 校验与 fsync。
+- 实现 Account/Asset/Ledger/Reservation/Settlement/Idempotency V2 Apply。
+- 实现完整 Snapshot DTO、恢复与独立参考验证。
+- 实现只读 WAL Scanner、迁移转换、Manifest/Marker/CURRENT Generation 发布。
+- 按 STAGE3_TEST_PLAN.md 执行专项测试、race/vet、子进程故障测试。
+- OS 崩溃/真实断电/硬件缓存丢失无法由普通 SIGKILL 证明，相关结论保持 UNKNOWN。
+
+### 9.3 验收状态
+
+| 维度 | 设计 | 实现/测试 |
+|---|---|---|
+| 交易/账务语义 | PASS | NOT COVERED |
+| V1/V2 Schema | PASS | NOT COVERED |
+| 幂等兼容/保留 | PASS | NOT COVERED |
+| Apply/Settlement | PASS | NOT COVERED |
+| Snapshot/Replay | PASS | NOT COVERED |
+| Migration/Generation | PASS | NOT COVERED |
+| 进程崩溃恢复 | 已定义验收要求 | NOT COVERED |
+| OS 崩溃/断电 | UNKNOWN | UNKNOWN |
+
+### 9.4 权限边界
+
+设计冻结不授予 Stage 3.1 代码/测试实施、合并 dev、部署或真实资金接入权限。Stage 3.1 必须另行授权。CodeBuddy 不得依据本报告自行开始实现。

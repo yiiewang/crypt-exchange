@@ -1,6 +1,6 @@
 # Stage 3：Account & Ledger 测试计划
 
-> 统一修订候选；本文是测试规格，不代表测试已经执行。结果分类：PASS / FAIL / UNKNOWN / NOT COVERED。
+> Stage 3 设计冻结版本；本文是测试规格，不代表测试已经执行。结果分类：PASS / FAIL / UNKNOWN / NOT COVERED。
 
 ## 1. 独立参考模型
 建立独立 Trading Reference（价格优先/FIFO、生命周期、Trade 汇总）、Ledger Reference（从 Journal/Posting 重建每 Account/Asset/科目余额）、Reservation Reference（独立重放 Entry/Version/Status）、Idempotency Reference（ClientID/Scope/Key/Hash/原始结果）。不得复用生产 Planner、撮合、金额 helper、Balance Apply 或 Reservation Apply。比较订单/成交全字段、OrderBook 顺序、Limit.TotalVolume、所有游标和资金投影。
@@ -78,3 +78,23 @@ Domain/Schema → Account/Asset/Ledger → Reservation → Funded Order → Sett
 4. BuyerReleasedQuote=0 时 TradeSettled 显式记录 0，但不创建零金额 Released Entry；零金额 Posting/Entry/Mutation 一律拒绝。
 5. V2 每种 Order 事件均显式 Origin/AccountID/ReservationID；Funded 生命周期归属不可变；Funded REJECTED 无 Reservation；V1 Legacy 仅由 V1 Decoder 恢复。
 6. V1 Idempotency Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，迁移后逐字段比较完整 IdempotencyResult；V2 新 Scope 使用封闭枚举，未知值拒绝。
+
+
+## 16. 设计冻结专项验收矩阵
+
+| ID | 测试主题 | 强制断言 | 当前状态 |
+|---|---|---|---|
+| FZ-01 | V1 兼容 | 七种 EventType、三种 CommandType、三个 Scope、V1 DTO/Market 语义保持不变 | NOT COVERED |
+| FZ-02 | 幂等永久保留 | ExpiresAt=nil、RetentionPolicy=permanent；Lookup 不过滤过期；Snapshot/Replay 全量保留；无清理路径 | NOT COVERED |
+| FZ-03 | V2 Scope/Command | 在线命令与 Scope 一一映射；未知值拒绝；MIGRATION_IMPORT 不进入幂等索引 | NOT COVERED |
+| FZ-04 | Result Union | ResultKind 与 ManagementResult 唯一匹配；非适用字段缺省；ID/金额/Hash/序号校验 | NOT COVERED |
+| FZ-05 | Envelope Scope | GLOBAL/MARKET 与 Idempotency Scope 完全隔离；GLOBAL Market 为空、MARKET 非空 | NOT COVERED |
+| FZ-06 | 模拟入账 | Credit+Journal；Journal.ReservationID=0；无 Reservation/Entry；伪造模拟入账 Entry 拒绝 | NOT COVERED |
+| FZ-07 | Funding CREATED | ReservationCreated 唯一派生 CREATED；字段完整；Funding Journal 双向闭合；重复/缺失/错绑拒绝 | NOT COVERED |
+| FZ-08 | 零值 | BuyerReleasedQuote=0 显式保留且无零 Entry；零 Posting/Entry/Mutation 拒绝 | NOT COVERED |
+| FZ-09 | Funded Order | 每种订单事件按冻结字段表验证 Origin/AccountID/ReservationID；Funded REJECTED 无资金事实 | NOT COVERED |
+| FZ-10 | AppendExpected | 并发竞争同一 expected 只有一个成功；失败不发布；成功发布同一 Candidate | NOT COVERED |
+| FZ-11 | 来源唯一键 | Journal/ReservationEntry SourceType 分离；Entry 来源键包含 ReservationID | NOT COVERED |
+| FZ-12 | Migration 保真 | V1 IdempotencyResult 全字段保留；Frame Timestamp 保留；源 WAL 字节不变 | NOT COVERED |
+
+本表定义实施后验收，不表示 Stage 3 测试已经执行。OS 崩溃、真实断电及硬件缓存丢失保持 UNKNOWN；SIGKILL 只能证明进程崩溃。

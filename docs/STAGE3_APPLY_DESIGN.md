@@ -1,6 +1,6 @@
 # Stage 3：Candidate Apply 与一致性验证设计
 
-> 统一修订候选；不代表生产实现已完成。
+> Stage 3 设计冻结版本；不代表生产实现已完成。
 
 ## 1. 提交协议与 WALSequence 权威
 Engine 是唯一写者。Planner 只生成确定性 Batch，不修改 StateStore。
@@ -86,3 +86,20 @@ Live Commit 与 Replay 使用相同事件 Apply 语义。Replay 不调用 Planne
 Apply 必须拒绝 SIMULATED_CREDIT ReservationEntry；模拟入账的 Journal.ReservationID 必须为 0，且不得创建 Reservation/Entry。ReservationCreated 只派生一条 CREATED Entry，字段固定为 SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、MutationType=CREATED、Reason=ORDER_FUNDING、Amount=InitialAmount、Before=0、After=InitialAmount、Version=1、JournalID=FundingJournalID。Entry 来源唯一键按 (ReservationID,SourceType,SourceID,SourceOrdinal) 约束；Journal 来源唯一键单独按 JournalSourceType 约束。
 V2 每个订单生命周期事件必须重复并校验不可变 Origin、AccountID、ReservationID。FUNDED 正常订单 AccountID/ReservationID 非零；FUNDED REJECTED 的 ReservationID 为零且无资金事实；V1 历史 Legacy 仅由 V1 Decoder 恢复，不能从 V2 零值推断。BuyerReleasedQuote=0 是合法 Settlement 摘要值，但不得产生零金额 Entry/Posting。
 V1 幂等 Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，原样保留；V2 新增 Scope 仅 CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING。完整 Stage 2 IdempotencyResult 字段和类型不变；MIGRATION_IMPORT 不进入客户端幂等索引。
+
+## 12. 冻结后的 Apply 执行规则
+
+规范字段与枚举以 `STAGE3_EVENT_SCHEMA.md` 第 12 节为唯一来源；本文件不复制第二份 Schema。
+
+- ApplyContext 收集 Pending Journal、Reservation、Credit、Trade Settlement、Order 生命周期、Source 唯一键与 AffectedAccounts。批内允许通过 ID 前向引用；Batch 结束必须全部闭合。
+- ReservationCreated 只派生一条 CREATED Entry；不接受独立 CREATED Entry 事件。Funding Journal 必须精确匹配 OrderID/ReservationID/SourceOrdinal=1。
+- 模拟入账只创建 Credit 与 Journal，Journal.ReservationID=0；不得创建 Reservation/Entry。伪造 SIMULATED_CREDIT ReservationEntry 必须拒绝。
+- Apply 必须独立复算所有 Posting、Trade Quote/Base 金额、BudgetDelta、Reservation mutation；不能接受 Planner 任意但平衡的 Posting。
+- AccountVersionChanges 从实际变更计算；既有账户每 Batch +1，新账户初始化 1、不进列表；数组必须排序、无重复、集合完全一致。
+- IdempotencyResult 必须验证复合身份、Command/Scope 映射、Hash、ResultKind Union、序号范围、原始结果和唯一性；永久保留，不做过期过滤/清理。
+- V1 WAL 只有 Append(batch)。V2 必须新增 AppendExpected(expected,batch) 或等价接口，在 WAL 锁内验证 expected=last+1，再写入/fsync；不得用 Engine 先前读取的序号消除竞态。Append 成功后发布同一 Candidate，发布路径不得再执行可能失败的 Apply。
+
+
+## 13. 类型边界校验
+
+所有 ID/Sequence/Version、AssetID、Amount、Scale、Hash 和 enum 类型以 `STAGE3_EVENT_SCHEMA.md` 第 10/11 节为准。Apply 必须在转换/累加前执行溢出检查；不得将 uint64 转为 int64 后不检查，也不得将 JSON number 经 float64 中转。缺省、null、0 必须区分。

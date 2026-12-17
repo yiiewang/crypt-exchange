@@ -1,6 +1,6 @@
 # Stage 3：Account & Ledger 总体架构
 
-> 统一修订候选；待独立审查；不构成 Stage 3.1 实施授权。Stage 2 基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142。
+> Stage 3 设计冻结版本；不构成 Stage 3.1 实施授权。Stage 2 基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142。
 
 ## 1. 目标与边界
 在 Stage 2 Single Writer、Event Sourcing、WAL、Snapshot、Replay 和幂等基础上增加内部托管账务域，使账户、资产、余额、Reservation、Journal、订单和成交结算在同一 EventBatch 原子提交。第一版不实现真实链上充值/提现执行、手续费、冲正、部分撤单、账户 CLOSED、多 Reservation/Order、分布式撮合或多节点共识。
@@ -83,3 +83,16 @@ Trade 汇总与 FilledSize 一致；Orderbook 与活跃订单一致、价格优�
 ReservationEntry.SourceType 封闭为 ORDER_FUNDING、TRADE_SETTLEMENT、ORDER_CANCELLATION；SIMULATED_CREDIT 不属于 ReservationEntry.SourceType。模拟入账只产生 Credit 事实与 JournalPosted，Journal.ReservationID=0，不创建 Reservation 或 ReservationEntry。ReservationCreated 唯一派生 CREATED Entry：EventSequence=ReservationCreated.EventSequence、CommandSequence=所属 Batch.CommandSequence、SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、MutationType=CREATED、Reason=ORDER_FUNDING、Amount=InitialAmount、RemainingBefore=0、RemainingAfter=InitialAmount、JournalID=FundingJournalID；Version=1。不得另写重复 CREATED 事件。
 ### 唯一键
 Entry 来源唯一键为 (ReservationID,SourceType,SourceID,SourceOrdinal)，避免跨 Reservation 的相同业务来源互相冲突；Entry 主唯一键为 (ReservationID,EventSequence)。Journal 来源唯一键仍为 (JournalSourceType,SourceID,SourceOrdinal)，两个 SourceType enum 不可混用。
+
+
+## 13. 设计冻结结论
+
+本架构文档与 `STAGE3_EVENT_SCHEMA.md` 第 12 节《冻结协议总则》共同构成唯一设计基线。冻结后的核心领域决策：
+
+- 内部 Trade 是用户子账间直接转移，不经过 EXCHANGE_CUSTODY。
+- 模拟入账只有 Credit + Journal；Reservation 只表示订单资金占用。
+- ReservationCreated 唯一派生 CREATED Entry；Funding Journal 和 Reservation 在同 Batch 闭合。
+- Account.Sequence 由 Apply 根据实际受影响账户集合计算，每 Batch 每账户最多增加一次；新账户初始为 1。
+- Stage 2 幂等永久保留语义延续到 Stage 3 第一版；管理命令通过 ResultKind 判别 Union 扩展原 IdempotencyResult。
+- V2 新订单一律 FUNDED；V1 历史订单只按 V1 Decoder 解释为 LEGACY，禁止跨 Origin 撮合。
+- Candidate Apply → WAL expected 原子校验/Append/fsync → 发布同一 Candidate；结果不确定时 fail-stop。
