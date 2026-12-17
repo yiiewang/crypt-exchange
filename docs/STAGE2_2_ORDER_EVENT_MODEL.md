@@ -1,3 +1,14 @@
+> **文档控制（Stage 2 文档整理副本）**  
+> - 文档性质：Stage 2.2 订单事件模型设计记录；属于历史设计基线，不单独构成当前 Event Schema 或 Apply 契约。  
+> - 适用边界：本文用于解释 Stage 2 订单生命周期、事件生成与状态 Apply 的演进过程；涉及实际字段、类型、序列化、错误语义及持久化边界时，必须与 Stage 2.3 实施/审查证据交叉核对。  
+> - 事实分层：历史源码事实、设计目标、实施后结论必须分开理解；本文中的“建议/计划/待确认”不得视为已实现。  
+> - 冲突优先级：当前 Stage 3 冻结协议及其最终架构审查 > Stage 2 后续实施与专项审查证据 > 本文历史设计提案。该优先级不改变 Stage 2 历史记录本身。  
+> - 整理约束：保留历史决策上下文，不回填未经证实的实现事实；不将事件 Replay 描述为重新撮合，不混用 EventSequence、WALSequence、CommandSequence、OrderID、TradeID 和 OrderVersion。  
+> - 阶段流转说明：文中“等待审核/不进入下一步骤”等表述仅记录该报告编写时的历史节点，不代表当前仍停留在该阶段；后续推进状态以文末跨文档定位及后续实施/审查报告为准。  
+
+
+---
+
 # crypt-exchange 阶段二 · 步骤 2.2：订单模型与领域事件模型设计（修订版）
 
 > 日期：2026-12-16（评审修订版）  
@@ -266,15 +277,23 @@ type Trade struct {
 
 ### 4.1 状态与合法转换【建议】
 
-```text
-NEW ──OrderOpened──────────────▶ OPEN ──TradeExecuted + OrderPartiallyFilled──▶ PARTIALLY_FILLED
- │                                │                                                    │
- │                                ├─ TradeExecuted + OrderFilled ─────────▶ FILLED      ├─ TradeExecuted + OrderFilled ─▶ FILLED
- │                                └─ OrderCanceled ──────────────────────▶ CANCELED    ├─ OrderCanceled ─────────────▶ CANCELED
- │                                                                                      └─ (OrderPartiallyFilled 自转换，Version++)
- ├─ TradeExecuted + OrderPartiallyFilled ──▶ PARTIALLY_FILLED ──▶ FILLED / CANCELED
- ├─ TradeExecuted + OrderFilled ───────────▶ FILLED
- └─ OrderRejected ────────────────────────▶ REJECTED（创建 REJECTED 订单记录，Version=1）
+```mermaid
+stateDiagram-v2
+  [*] --> NEW
+  NEW --> OPEN: OrderOpened
+  NEW --> PARTIALLY_FILLED: TradeExecuted + OrderPartiallyFilled
+  NEW --> FILLED: TradeExecuted + OrderFilled
+  NEW --> REJECTED: OrderRejected
+  OPEN --> PARTIALLY_FILLED: trade
+  OPEN --> FILLED: trade
+  OPEN --> CANCELED: OrderCanceled
+  PARTIALLY_FILLED --> PARTIALLY_FILLED: additional fill / Version++
+  PARTIALLY_FILLED --> FILLED: final fill
+  PARTIALLY_FILLED --> CANCELED: cancel remainder
+  FILLED --> [*]
+  CANCELED --> [*]
+  REJECTED --> [*]
+
 ```
 
 | 当前状态 | 允许目标状态 | 触发事件/条件 | 备注 |
@@ -535,57 +554,28 @@ func (s *StateStore) ApplyBatch(batch EventBatch) (*StateStore, error)
 
 严格采用以下顺序（与候选 ID/序号、WAL、ApplyBatch、幂等提交一致）：
 
-```text
-接收 Command（Handler 使用 json.Decoder.UseNumber()/原始十进制文本按 §2.3.2 精确解析为定点，禁止先解码为 float64；Engine 命令级校验）
-    ↓
-命令级校验 / 幂等查重
-   ├─ 参数/市场/精度/溢出/非法值失败 → CommandRejected（不分配 OrderID、不写 WAL、返回错误；Engine 继续处理后续命令）
-   ├─ 幂等 Key 命中：
-   │     RequestHash 相同 → 直接返回 IdempotencyResult 原始结果（无新 Trade/Event/WAL/序号）
-   │     RequestHash 不同 → CommandRejected（IDEMPOTENCY_CONFLICT，不覆盖原记录、不写 WAL；Engine 继续处理后续命令）
-   └─ 通过 → 进入领域处理
-    ↓
-暂存撮合计划（在克隆/计划状态上，不修改 live，不调用 live 撮合写入）
-   - 订单级前置检查（只形成计划结论，此时不分配 OrderID/序号）：
-       * 市价单流动性不足 → 计划结论为订单级拒绝（待生成 OrderRejected；无 OrderAccepted/Trade/Book 变化）
-       * 撤单不存在/不可撤/终态 → CommandRejected（无事件/无 WAL）
-   - LIMIT（当前）：计划 OrderAccepted + OrderOpened，无撮合
-   - MARKET 成功：按现有价格优先+FIFO 语义计算 plannedMatch 列表（每笔 qty>0，受双方 remaining 限制）
-       * 当前预检保证整单可完全成交；结束 taker remaining 应为 0，否则计划校验失败
-    ↓
-分配候选 ID 和序号
-   - 从 live 已提交计数器计算候选（暂不修改 live 计数器）：
-       candidate OrderID（正常单与 OrderRejected 均分配；CommandRejected 不分配）、
-       candidate TradeID(s)、
-       candidate CommandSequence、candidate WALSequence = lastWALSeq+1、
-       candidate EventSequence 范围起始 lastEventSeq+1
-    ↓
-生成完整 EventBatch（含候选 ID/序号、事件序列、可选 IdempotencyResult 元数据）
-   - 限价：OrderAccepted → OrderOpened
-   - 市价成功：OrderAccepted → 每笔 plannedMatch：
-       TradeExecuted（含 expectedTaker/MakerVersion）
-       → maker OrderPartiallyFilled/OrderFilled
-       → taker OrderPartiallyFilled/OrderFilled
-   - 市价流动性不足：仅 OrderRejected（使用候选 OrderID/序号）
-   - 撤单：OrderCanceled
-    ↓
-克隆 live StateStore 执行 ApplyBatch（working 状态）
-   - 按事件顺序完整应用整批；允许批次内部临时状态
-   - 检查事件序号连续性、Expected/orderVersion 版本匹配、数量守恒、状态转换、最终全量不变量
-   - 若为内部不变量/Schema/序号/版本/数量守恒/状态转换错误或 panic：丢弃 working 与候选 ID/序号，
-     不写 WAL、不修改 live、不返回成功，并按内部故障策略 fail-stop（不可当作普通业务拒绝，不可 recover 包装）
-   - 普通业务校验失败已在更早的命令级校验阶段处理并返回 CommandRejected（Engine 继续，不停机）
-    ↓
-WAL Append(EventBatch) + fsync（整批为一条 CRC 记录，含 IdempotencyResult 元数据）
-   - 写入/fsync 失败：Engine 必须 fail-stop，不得继续处理任何命令、不得返回成功（候选 ID/序号不发布）
-    ↓
-原子替换 live StateStore = working（候选 ID/序号/计数器自此正式发布）
-   - 若发布失败/panic：必须 fail-stop，重启通过 WAL 重放恢复
-    ↓
-提交幂等索引（将批次 IdempotencyResult 写入内存幂等索引；无键则跳过）
-   - 若提交异常/panic：必须 fail-stop，重启通过 WAL 重建索引恢复
-    ↓
-返回客户端 HTTP Response（现有 JSON 结构不变）
+```mermaid
+flowchart TD
+  H[Decode request with UseNumber and validate exact decimals] --> V[Command validation and idempotency lookup]
+  V -->|Invalid request| CR[CommandRejected; no OrderID or WAL]
+  V -->|Same key and same hash| HIT[Return persisted original result; no new WAL]
+  V -->|Same key and different hash| CONFLICT[CommandRejected: idempotency conflict]
+  V -->|Valid new command| P[Build deterministic matching plan without mutating live state]
+  P -->|Insufficient market liquidity| OR[Plan OrderRejected]
+  P -->|Limit order| LIMIT[Plan OrderAccepted and OrderOpened]
+  P -->|Market match| MATCH[Plan TradeExecuted and maker/taker transitions]
+  P -->|Cancel missing or terminal order| CR
+  OR --> B[Build complete EventBatch]
+  LIMIT --> B
+  MATCH --> B
+  B --> C[ApplyBatch to cloned StateStore]
+  C -->|Apply failure| STOP[Discard candidate; fail-stop on internal error]
+  C -->|Apply success| WAL[WAL Append and fsync]
+  WAL -->|failure| STOP
+  WAL -->|success| PUB[Atomically publish candidate StateStore]
+  PUB --> IDX[Publish idempotency result]
+  IDX --> R[Return HTTP result]
+
 ```
 
 - **查询命令 `CmdGetBook`**：不进入上述持久化/撮合/Apply/WAL/幂等流程，直接基于当前已提交 live StateStore 构造只读快照返回（不产生 EventBatch/不消耗 WALSequence/EventSequence/CommandSequence）；其快照与当前已提交状态一致，看不到其他命令的批次内临时状态。
@@ -779,3 +769,53 @@ type IdempotencyResult struct {
 ---
 
 **修订交付：仅修改 `docs/STAGE2_2_ORDER_EVENT_MODEL.md`，未修改任何业务代码、测试、配置、依赖或其他文档，未提交、未推送、未部署。等待审核；不进入步骤 2.3。**
+
+
+---
+
+## 13. 设计提案的后续实施状态
+
+本节关闭历史提案的状态语义，不改写原始设计内容。实际字段和边界以 Stage 2 实施/审查报告为证；Stage 3 冻结文档只约束后续 V2 扩展。
+
+- 订单状态与数量守恒：已在 2.3.1 领域模型与 ApplyBatch 中实现，2.3.2 连接事件化执行；本文建议字段不等同于当前完整 Schema。
+- 定点数：Stage 2 已采用 PriceTicks/QtyUnits 定点整数与精确十进制解析，float64 不是价格/数量主路径。
+- EventBatch/ApplyBatch：2.3.1 建立模型与事务式 Apply，2.3.2 接入 Engine 事件生成。Stage 3 V2 的 accountVersionChanges、Envelope Scope 等字段不属于 Stage 2 V1。
+- 拒绝语义：OrderRejected 是持久化领域事件；CommandRejected 是同步命令结果，不是 DomainEvent，不进入 WAL，也不分配 OrderID/EventSequence/WALSequence。
+- 幂等：Stage 2 V1 Scope 只有 PLACE_LIMIT、PLACE_MARKET、CANCEL；Stage 3 管理命令 Scope 不得回写为 Stage 2 已实现。
+- WAL/恢复：2.3.3 建立 WAL 帧与 Append/fsync；2.3.4 接入 Engine，Replay 只 Apply 历史事件、不重新撮合；2.3.5 实现 Snapshot 与启动恢复。
+- 本文末尾历史待确认项：凡由上述实施报告或 Stage 3 冻结协议明确者，属于后续已有决策；超出 Stage 2 证据或属于 Stage 3 新能力者，标记为 Stage 2 未实现。
+
+### 文档阅读顺序
+
+2.3.1 → 2.3.2 → 2.3.3/2.3.4/2.3.5 实施与专项审查 → 2.3.6 A/B/C 计划及实施报告。Stage 3 协议字段以 STAGE3_EVENT_SCHEMA.md 为准，但不能据此推断 Stage 2 已具备相同字段。
+
+
+### Stage 2 实际提交顺序与本设计提案的差异
+
+本文描述的 Candidate Apply 先于 WAL 的流程属于当时的设计方案。Stage 2.3.4 最终实现并非该顺序：Engine 先校验候选 EventBatch，再执行 WAL Append（含 fsync），随后调用 ApplyBatch，最后原子发布新 StateStore；WAL 成功而 Apply 失败时进入 fail-stop。V1 WAL 只有 Append(batch)，没有 AppendExpected。Stage 3 冻结的 Candidate Apply → AppendExpected/fsync → 发布同一 Candidate 是后续 V2 的新提交协议，不得回写为 Stage 2 已实现。
+
+### 13.1 §12 历史待确认项逐项处置
+
+下表按 Stage 2.3 实施代码与报告关闭历史待确认项。标注“已实现”仅表示 Stage 2 V1 当前历史基线；“未实现/后续”不得当作已验收能力。
+
+| 原待确认项 | Stage 2 后续状态 | 当前边界 |
+|---|---|---|
+| OrderRejected 语义 | **已锁定并实现**：订单级拒绝生成 OrderRejected、分配 OrderID、创建 REJECTED 订单并持久化；不伴随 OrderAccepted/Trade/Open | 未来新增拒绝原因枚举仍可扩展，但必须版本化审查 |
+| CommandRejected 是否审计持久化 | **已锁定**：V1 不写 WAL、不建订单、不分配 OrderID/EventSequence/WALSequence、不建幂等结果 | 若未来需要审计，须新增独立审计机制，不能混入现有 DomainEvent |
+| 幂等 API 与身份 | **已实现**：PlaceOrder 支持 JSON IdempotencyKey/ClientID 及 Idempotency-Key/X-Client-ID Header；Header 优先；ClientID 可为空；ClientOrderID 不替代幂等身份 | 当前无认证体系；HTTP 错误映射对幂等冲突返回 400；不应把当前行为描述成 409 |
+| 重复撤单 | **已实现**：同 ClientID/Scope/Key 且 RequestHash 相同，返回首次持久化结果；无 Key 或不同 Key 对已撤/不存在订单返回 OrderNotFound（HTTP 400） | 不承诺无 Key 重复撤单幂等成功 |
+| 精度参数与输入 | **已实现主路径**：HTTP 使用 Decoder.UseNumber 和 json.Number 精确解析，再转 PriceTicks/QtyUnits；拒绝非法精度、tick/lot 和溢出 | MarketSpec 由 Engine 配置；Engine.PlaceOrderArgs 仍保留 UseFixedPoint=false 的 float64 兼容入口，不能称为代码层完全不存在 float64 路径；HTTP 主路径不使用该入口。响应展示层仍有 float64 格式化字段 |
+| Order 附加字段 | **已实现**：Order 包含 PlacementSeq、CanceledSize、ClientOrderID、LastTradeID、LastEventSeq 等字段 | 以 domain/model.go 实际定义为准，不以本历史建议表替代 DTO |
+| Sequence 兼容 | **已区分持久化序号**：EventSequence、WALSequence、CommandSequence 独立；OrderID/TradeID/OrderVersion/PlacementSeq 各自独立 | Engine.seq/Reply.Sequence 是兼容响应字段，不得当作 WAL 或 CommandSequence；HTTP 不暴露完整持久化游标 |
+| ApplyBatch 实现 | **已实现**：深拷贝 StateStore、逐事件 Apply、批末不变量校验、失败不修改原状态 | Stage 2 commitBatch 的顺序是校验批次 → WAL Append/fsync → ApplyBatch → 原子发布；不是 Candidate Apply → WAL。Stage 3 才冻结 Candidate-before-WAL + AppendExpected |
+| 限价撮合/市价部分成交 | **Stage 2 行为已明确**：限价单只挂单；市价单按现有价格优先/FIFO，流动性不足整单 OrderRejected，不把部分成交作为可接受终态 | 未来改变撮合策略需重新定义事件与状态转换 |
+| WAL/Snapshot 参数 | **已实现的 V1 固定事实**：WAL 帧为 32-byte header + JSON EventBatch，CRC32 IEEE；单 WAL 文件；Append 写后 fsync；Snapshot 单一正式文件 | 未实现 WAL 轮转、自动 Snapshot 调度、多代快照与自动清理；不能写成已验收 |
+| 幂等索引 Snapshot 保留 | **已实现永久保留路径**：完整 IdempotencyResult 进入 WAL EventBatch 和 Snapshot；ExpiresAt=nil、RetentionPolicy=permanent；Lookup 不做过期过滤 | V1 没有 TTL/自动清理 |
+| 事件字段细节 | **已实现**：TradeExecuted 携带预期双方 OrderVersion；Trade 记录 Taker/Maker VersionBefore 与 CommandSequence；部分/完全成交事件包含 FillSize、CumulativeFilledSize、RemainingSize、OrderVersion；OrderRejected 原因字段存在 | 以 domain/events.go、domain/model.go 为最终 V1 DTO 证据；未来字段扩展须保持 V1 解码兼容 |
+
+### 13.2 Stage 2 与 Stage 3 提交协议不可混淆
+
+Stage 2 V1 commitBatch 的实际顺序是：候选批次结构/序号校验 → WAL.Append（WAL 内部锁校验 batch.WALSequence=lastSeq+1，写入并 fsync）→ ApplyBatch → atomic StateStore publish。V1 WAL 只有 Append(batch)，没有 AppendExpected(expected,batch)。WAL 成功后 Apply 失败会 fail-stop。
+
+Stage 3 冻结协议要求先生成 Candidate，再由 WAL.AppendExpected 在 WAL 自身锁内验证 expected 并 fsync，最后发布同一 Candidate。这是 Stage 3 新提交协议，不能描述成 Stage 2 已实现。
+

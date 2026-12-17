@@ -1,3 +1,14 @@
+> **文档控制（Stage 2 文档整理副本）**  
+> - 文档类型：Stage 2.3.2 实施报告。  
+> - 证据边界：记录事件化订单执行的历史实施结果。不得将报告中的测试结论外推到后续未覆盖的故障场景。  
+> - 结果口径：文中命令、环境、Commit、文件清单和测试结果属于历史记录；除非有本次重新执行证据，不得表述为当前工作区刚刚验证。PASS 仅表示报告明确列出的测试实际通过。  
+> - 故障分类：未执行或无法模拟的故障必须保留 UNKNOWN / NOT COVERED；SIGKILL 不等于 OS 崩溃或真实断电；文件 Rename 成功不等于目录项持久化。  
+> - 权威关系：后续专项审查报告用于交叉验证实施报告；Stage 3 六份冻结文档定义当前 Stage 3 设计约束，但不追溯改写 Stage 2 的历史事实。  
+> - 阶段流转说明：文中“等待审核/不进入下一步骤”等表述仅记录该报告编写时的历史节点，不代表当前仍停留在该阶段；后续推进状态以文末跨文档定位及后续实施/审查报告为准。  
+
+
+---
+
 # crypt-exchange 阶段二 · 步骤 2.3.2 实施报告：事件化订单执行
 
 > 日期：2026-12-16  
@@ -56,38 +67,47 @@
 
 ### 2.1 旧路径（阶段 1）
 
-```text
-HTTP Handler
-  → Engine.Submit / cmds queue / 单 goroutine
-  → Engine.execute (通用 recover 包装为 ErrInsufficientLiquidity)
-  → 直接调用旧 orderbook：PlaceLimitOrder / PlaceMarketOrder / CancelOrder / Asks()/Bids()
-  → 旧 orderbook 立即原地修改（float64 Size、TotalVolume、随机 ID、Timestamp 排序）
-  → Reply（Sequence/Matches/BookSnapshot）
+```mermaid
+flowchart TD
+  H[HTTP Handler] --> S[Engine.Submit]
+  S --> E[Engine.execute]
+  E --> O[Legacy Orderbook API]
+  O --> M[In-place mutation of legacy orderbook]
+  M --> R[Reply: Sequence, Matches, BookSnapshot]
+
 ```
 
 旧路径的问题：Engine 与 HTTP 直接依赖旧订单簿、随机 ID、float64、无事件/版本/状态机、无幂等；市价预检 panic 被通用 recover 捕获；查询和写操作混用同一可变状态。
 
 ### 2.2 新路径（2.3.2）
 
-```text
-HTTP Handler（严格十进制解析，不访问 StateStore）
-  → Engine.Submit(ctx, Command) → 单写者 goroutine
-  → execute：
-       加载已发布不可变 StateStore 快照指针
-       ├─ GET /book：直接从 StateStore.Orderbooks 投影生成独立 BookSnapshot，返回；无事件/无领域序号
-       ├─ PlaceOrder：
-       │    校验参数/市场/精度 → 幂等查重（命中同 Hash 重放/不同 Hash 冲突）
-       │    → 限额单：OrderAccepted + OrderOpened 计划
-       │    → 市价单：只读撮合计划（价格优先/FIFO、整单预检）
-       │         不足 → OrderRejected 计划
-       │         足够 → OrderAccepted + 每笔 TradeExecuted + maker/taker 状态事件
-       │    → 候选 CommandSequence/WALSequence/EventSequence/OrderID/TradeID/PlacementSeq
-       │    → 组装 EventBatch（可含 IdempotencyResult）
-       │    → StateStore.ApplyBatch（深拷贝、逐事件校验、批次末不变量）
-       │    → 成功：atomic.Pointer.Store(next) 原子发布；失败：丢弃 working，不发布
-       └─ CancelOrder：
-            幂等查重 → 校验订单存在且 OPEN/PARTIALLY_FILLED → OrderCanceled 计划
-            → ApplyBatch → 原子发布 / 失败不发布
+```mermaid
+flowchart TD
+  H[HTTP Handler: exact decimal parsing] --> Q[Engine command queue]
+  Q --> E[Single-writer Engine]
+  E --> GET{GET book?}
+  GET -->|yes| SNAP[Read published StateStore snapshot]
+  SNAP --> RESP[Return independent BookSnapshot]
+  GET -->|no| CMD{Command type}
+  CMD -->|Place| V[Validate and check idempotency]
+  V -->|same key and same hash| HIT[Return persisted original result]
+  V -->|different hash| CONFLICT[Reject idempotency conflict]
+  V -->|new request| PLAN[Build read-only matching plan]
+  PLAN -->|Limit| LIMIT[OrderAccepted + OrderOpened]
+  PLAN -->|Market insufficient| REJECT[OrderRejected]
+  PLAN -->|Market success| MATCH[TradeExecuted + maker/taker state events]
+  CMD -->|Cancel| CANCEL[Validate and plan OrderCanceled]
+  LIMIT --> BATCH[Build EventBatch]
+  REJECT --> BATCH
+  MATCH --> BATCH
+  CANCEL --> BATCH
+  BATCH --> APPLY[ApplyBatch on cloned StateStore]
+  APPLY -->|failure| FAIL[Discard candidate; fail-stop on internal error]
+  APPLY -->|success| PUB[Atomically publish new StateStore]
+  PUB --> IDEM[Publish idempotency index]
+  BATCH -.-> N[WALSequence is candidate metadata only; Stage 2.3.2 does not write WAL or fsync]
+  IDEM --> RESP2[Return command result]
+
 ```
 
 旧的 `orderbook` 包在本阶段已不在 Engine/HTTP 运行路径中；它仅作为历史包保留给原有 `orderbook` 单元测试，运行时不再存在新旧两套状态被分别修改的问题。领域 `StateStore` 的订单簿投影是唯一权威订单簿。
@@ -113,9 +133,14 @@ HTTP Handler（严格十进制解析，不访问 StateStore）
 
 事件顺序固定：
 
-```text
-EventSequence:   N      N+1
-OrderAccepted → OrderOpened
+```mermaid
+sequenceDiagram
+  participant E as EventBatch
+  participant O as Order
+  E->>O: OrderAccepted (EventSequence N)
+  E->>O: OrderOpened (EventSequence N+1)
+  Note over E,O: OrderAccepted precedes OrderOpened in the same command batch
+
 ```
 
 - `OrderAccepted`：候选 `OrderID=state.NextOrderID`，`Side` 来自 `Bid`，`OrderType=LIMIT`，`Price=PriceTicks`，`OriginalSize=QtyUnits`，`OrderVersion=1`，`Market`、`ClientOrderID`、`RequestID`。
@@ -127,12 +152,16 @@ OrderAccepted → OrderOpened
 
 固定顺序：
 
-```text
-OrderAccepted
-（对每笔计划成交，按 maker FIFO/价格优先顺序）
-    TradeExecuted
-    → maker OrderPartiallyFilled / OrderFilled
-    → taker OrderPartiallyFilled / OrderFilled
+```mermaid
+sequenceDiagram
+  participant T as Taker Order
+  participant M as Maker Order
+  participant B as EventBatch
+  B->>B: TradeExecuted
+  B->>M: OrderPartiallyFilled or OrderFilled
+  B->>T: OrderPartiallyFilled or OrderFilled
+  Note over B,T: Repeat this ordered event group for each planned maker match
+
 ```
 
 - taker `OrderAccepted`：`OrderType=MARKET`、`Price=0`、`OriginalSize=QtyUnits`、`OrderVersion=1`；不产生 `OrderOpened`，不进入订单簿。
@@ -342,3 +371,12 @@ $ go vet ./...
 - 未修改 `orderbook/`、既有测试、`CHANGELOG.md`、`go.mod`、`go.sum` 或其他文档；未提交、未推送、未部署。
 
 **本阶段完成，等待审核；不进入步骤 2.3.3。**
+
+
+---
+
+## 文档整理后的阶段定位
+
+本阶段接通 Engine 事件化执行与幂等处理；持久化事实须继续阅读 2.3.3 WAL、2.3.4 Engine 持久化接入及专项审查。CommandRejected 与持久化 OrderRejected 必须区分；Replay 不重新撮合。
+
+**证据边界：**本节仅为跨文档导航，不增加新的测试结果，不改变原报告记录的 Commit、测试命令、执行环境或历史 Git 状态。Stage 3 冻结文档定义后续设计，不证明 Stage 2 已实现资金账本能力。

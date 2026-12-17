@@ -1,3 +1,14 @@
+> **文档控制（Stage 2 文档整理副本）**  
+> - 文档性质：Stage 2.1 历史架构设计报告；记录当时源码现状、设计提案与待决策事项，不作为当前系统实现契约。  
+> - 历史基线：原文记载的 `dev` 提交 `f742f57` / `ff96fd3`，仅代表本报告编写时的调查基线；不得据此推断当前 `stage3-design` 分支源码状态。  
+> - 状态判定：本文中【现状】仅对其标注的历史基线成立；【设计建议】与【待确认】均为历史提案。后续 Stage 2 实施报告、专项审查报告及 Stage 3 冻结文档优先用于判断后续演进与当前约束。  
+> - 阅读规则：不得将本文中的早期建议（例如 float64、事件字段、WAL 轮转、失败命令持久化等）直接当作已实现行为或当前协议；发生冲突时，以对应后续实施证据及已冻结的 Stage 3 文档为准。  
+> - 整理原则：保留原始章节和历史语义；本副本的修订不得改写历史测试结果，不把 SIGKILL 描述为断电，也不把未覆盖故障标记为 PASS。  
+> - 阶段流转说明：文中“等待审核/不进入下一步骤”等表述仅记录该报告编写时的历史节点，不代表当前仍停留在该阶段；后续推进状态以文末跨文档定位及后续实施/审查报告为准。  
+
+
+---
+
 # crypt-exchange 阶段二 · 步骤 2.1：订单事件与持久化架构设计报告
 
 > 日期：2026-12-16  
@@ -38,23 +49,14 @@
 
 ### 1.1 进程与模块结构
 
-```text
-main.go (Echo HTTP :3000)
-  POST /order        → Exchange.handlePlaceOrder ─┐
-  DELETE /order/:id  → Exchange.cancelOrder      ├─ Submit(ctx, Command) ─→ Engine.cmds (chan, cap 1024)
-  GET /book/:market  → Exchange.handleGetBook    ┘                              │
-                                                                                ▼
-                                                              唯一 Engine goroutine (Engine.run)
-                                                                  ├─ CmdPlaceOrder
-                                                                  ├─ CmdCancelOrder
-                                                                  └─ CmdGetBook
-                                                                        │
-                                                                        ▼
-                                                          orderbook.Orderbook (内存，无锁，单写者独占)
-                                                          asks/bids/AskLimits/BidLimits/Orders
-                                                                        │
-                                                                        ▼
-                                                             Reply (chan cap 1) → HTTP JSON 响应
+```mermaid
+flowchart LR
+  H[HTTP handlers] -->|Submit Command| Q[Engine command queue]
+  Q --> E[Single Engine goroutine]
+  E -->|Place / Cancel / GetBook| OB[In-memory Orderbook]
+  OB --> R[Reply channel]
+  R --> J[HTTP JSON response]
+
 ```
 
 【现状】代码文件与职责：
@@ -73,33 +75,23 @@ main.go (Echo HTTP :3000)
 
 ### 1.2 Engine 每条命令的完整执行顺序
 
-```text
-HTTP Handler 解析/校验请求
-  → Engine.Submit(ctx, cmd)                         engine/engine.go:275-286
-      ├─ ctx 为 nil 用 Background
-      ├─ cmd.Reply 为 nil 时创建 cap=1 channel
-      ├─ Enqueue(cmd)                              engine/engine.go:289-307
-      │    ├─ 校验 Reply channel 非 nil 且 cap>=1
-      │    ├─ 获取 RLock，若 closed 返回 ErrEngineClosed
-      │    └─ 将 cmd 发送到 cmds channel（可选响应 stop）
-      └─ Wait(ctx, cmd.Reply)                      engine/engine.go:310-334
-           ├─ 收到 Reply：有 Err 返回 res+err，否则返回 res,nil
-           ├─ ctx.Done()：返回空 Reply 与 ctx.Err()（命令仍在队列/执行）
-           └─ Engine done：再非阻塞尝试读一次 Reply，否则 ErrEngineClosed
-  → Engine.run()                                   engine/engine.go:126-143
-      ├─ select cmds / stop
-      ├─ 每条命令调用 exec(cmd)
-      └─ stop 关闭后排空 cmds 中已入队命令再退出
-  → Engine.exec(cmd)                               engine/engine.go:145-152
-      ├─ reply := execute(cmd)                     engine/engine.go:154-184
-      ├─ 若 reply.Err == nil：e.seq++; reply.Sequence = e.seq
-      └─ deliver(cmd.Reply, reply)                 engine/engine.go:348-356（非阻塞发送）
-  → execute(cmd)                                   engine/engine.go:154-184
-      ├─ defer recover：任意 panic 包装为 ErrInsufficientLiquidity
-      ├─ CmdPlaceOrder：placeOrder(args)           :186-216
-      ├─ CmdCancelOrder：cancelOrder(args)         :218-232
-      ├─ CmdGetBook：getBook(args)                 :234-271
-      └─ nil 参数/未知命令类型返回 ErrInvalidCommand
+```mermaid
+flowchart TD
+  H[HTTP Handler: parse and validate] --> S[Engine.Submit]
+  S --> N[Normalize context and reply channel]
+  N --> ENQ[Enqueue command]
+  ENQ --> W[Wait for reply]
+  W -->|Reply received| RESP[Return result or error]
+  W -->|Context canceled| C[Return context error; queued command may continue]
+  W -->|Engine done| D[Final nonblocking reply check]
+  ENQ --> RUN[Engine.run single goroutine]
+  RUN --> EXEC[Engine.exec]
+  EXEC --> EXE[execute command]
+  EXE --> P[Place order]
+  EXE --> X[Cancel order]
+  EXE --> G[Get book]
+  RUN -->|stop| DRAIN[Drain already queued commands]
+
 ```
 
 各命令在 Orderbook 上的行为【现状】：
@@ -191,24 +183,23 @@ HTTP Handler 解析/校验请求
 
 引入持久化订单记录（可独立于撮合数据结构，不要求重写 Orderbook 内部算法）：
 
-```text
-                 ┌─────────────┐
-                 │    NEW      │  已通过基础校验/分配 OrderID（瞬时）
-                 └──┬───────┬──┘
-       限价单挂单/ │       │ 市价单撮合 / 校验失败
-       剩余量入簿   │       ├──────────────────────────┐
-                    ▼       ▼                          ▼
-                 ┌─────┐  ┌────────────────────┐   ┌──────────┐
-                 │ OPEN│  │ PARTIALLY_FILLED   │   │ REJECTED │
-                 └─┬─┬─┘  └───────┬──────┬─────┘   └──────────┘
-                   │ │            │      │
-          撤单     │ │ 成交        │ 成交 │ 撤单
-                   │ ▼            ▼      │
-                   │ ┌──────┐  ┌────────┐│
-                   └▶│CANCELED│  │ FILLED ││
-                     └──────┘  └────────┘│
-                                        │
-                       PARTIALLY_FILLED ─┘── 撤单 → CANCELED
+```mermaid
+stateDiagram-v2
+  [*] --> NEW: accepted for processing
+  NEW --> OPEN: limit order opened
+  NEW --> PARTIALLY_FILLED: market order partially filled
+  NEW --> FILLED: market order fully filled
+  NEW --> REJECTED: order-level rejection
+  OPEN --> PARTIALLY_FILLED: trade
+  OPEN --> CANCELED: cancel
+  OPEN --> FILLED: trade
+  PARTIALLY_FILLED --> PARTIALLY_FILLED: additional trade
+  PARTIALLY_FILLED --> FILLED: final trade
+  PARTIALLY_FILLED --> CANCELED: cancel remainder
+  FILLED --> [*]
+  CANCELED --> [*]
+  REJECTED --> [*]
+
 ```
 
 状态定义【设计建议】：
@@ -342,17 +333,18 @@ interface DomainEventEnvelope {
 
 **推荐写前性原则（目标架构）**：
 
-```text
-Engine 收到命令
-  → 校验参数/查幂等索引（只读）
-  → 在“暂存状态/事务上下文”中计算撮合结果，产出确定性事件批次
-       （此时不提交 live Orderbook；若需要在现有 in-place 算法上实现，
-        可先作用于市场级副本/临时 Orderbook，或把撮合改写为 plan+apply）
-  → 分配 eventSeq / walSeq / tradeID / orderID，构造 WAL EventBatch 记录
-  → WAL.Append(batch) + file.Sync()  ← 失败则终止命令且不修改 live 状态
-  → 将事件批次 Apply 到 live Orderbook 与订单状态表
-  → 更新内存幂等结果索引
-  → 向 Reply channel 投递成功结果 → HTTP 返回成功
+```mermaid
+flowchart TD
+  C[Engine receives command] --> V[Validate request and check idempotency]
+  V --> T[Build deterministic candidate events in temporary state]
+  T --> A[Allocate candidate IDs and sequences]
+  A --> B[Build EventBatch]
+  B --> W[WAL Append and fsync]
+  W -->|failure| F[Fail command; do not publish state]
+  W -->|success| AP[Apply EventBatch to live state]
+  AP --> I[Update idempotency index]
+  I --> R[Reply to client]
+
 ```
 
 关键保证：
@@ -517,26 +509,20 @@ Snapshot {
 
 ### 6.2 完整恢复流程（目标）
 
-```text
-进程启动
-  → 获取数据目录锁（防止多实例并发写）
-  → 扫描发现快照与 WAL 段
-  → 加载最新有效 Snapshot（校验 schema/CRC/摘要/内部不变量）
-       ├─ 失败 → 尝试上一份有效快照 / 否则从头重放 WAL / 失败拒绝启动
-  → 从 Snapshot 重建存活订单记录（OPEN/PARTIALLY_FILLED）、ID/序号分配器
-  → 按 walSeq/eventSeq 顺序重放 Snapshot 之后的 WAL EventBatch
-       ├─ 记录级 CRC 校验；尾记录不完整 → 截断到最后有效 offset
-       ├─ 中间损坏/序号跳跃/重复 → 停止启动，报告并保留现场（人工介入）
-       └─ 事件逐条 Apply 到内存状态（校验 orderVersion/余额/累计量）
-  → 重建订单簿派生结构（档位、排序、映射、TotalVolume、总买卖量）
-  → 一致性校验：
-       - 每个订单 originalSize == filledSize + remainingSize（或 canceled 规则）
-       - Sum(订单 remaining) == Limit.TotalVolume == 总买卖量
-       - 存活订单都已入档位且 Order.Limit 非 nil；无悬空引用
-       - lastEventSeq/lastWALSeq/nextOrderID/nextTradeID 与 max(事件) 一致
-       - 无重复 orderID/tradeID/eventSeq
-  → Engine Ready（初始化 seq 游标、加载幂等索引）
-  → 启动 HTTP 接收请求
+```mermaid
+flowchart TD
+  S[Process startup] --> L[Acquire data directory lock]
+  L --> D[Discover Snapshot and WAL]
+  D --> V[Validate and load Snapshot]
+  V -->|valid| R[Replay WAL after Snapshot cursor]
+  V -->|invalid| X[Fail startup or explicitly recover from full WAL]
+  R --> C[Rebuild derived orderbook structures]
+  C --> I[Validate state invariants and sequence cursors]
+  I --> READY[Engine Ready]
+  READY --> HTTP[Start HTTP service]
+  R -->|incomplete tail| TR[Apply WAL tail truncation policy]
+  R -->|middle corruption or sequence gap| FAIL[Stop startup; preserve evidence]
+
 ```
 
 - 恢复期间不接收写入命令；若启动失败不得进入可服务状态。
@@ -569,21 +555,19 @@ Snapshot {
 - **语言与依赖**：仅 Go 标准库（`os`、`io`、`encoding/binary`、`encoding/json`、`hash/crc32`、`sync`、`time`）；不引入 Kafka、Redis、PostgreSQL 等外部组件；不把 SQLite WAL 等同业务 WAL；不引入外部日志库。
 - **整体架构（第一版）**：
 
-```text
-HTTP Handler（格式/参数校验，提交 Command，等待 Reply）
-        │ Command（不持久化；可选 clientOrderID）
-        ▼
-单写者 Engine goroutine
-  ├─ 幂等索引查重（内存 + 恢复自 Snapshot/WAL）
-  ├─ 命令执行 → 生成确定性领域事件批次（暂存/临时状态，不直接改 live）
-  ├─ 分配 EventSequence/WALSeq/OrderID/TradeID/OrderVersion
-  ├─ WAL.Append(EventBatch) + fsync
-  ├─ Apply(events) → live Orderbook + 订单状态表 + 派生索引
-  ├─ 更新幂等结果索引
-  └─ Reply → HTTP Response（保持现有 JSON 结构）
-        │
-        ├─ WAL：data/wal/wal-xxxxxxxx.log（追加写，CRC 帧，批次原子）
-        └─ Snapshot：data/snapshots/snapshot-<eventSeq>.json（周期/手动触发，原子 rename）
+```mermaid
+flowchart TD
+  H[HTTP Handler] --> E[Single-writer Engine]
+  E --> ID[Idempotency lookup]
+  ID --> PLAN[Generate deterministic event batch]
+  PLAN --> SEQ[Allocate EventSequence, WALSequence, IDs and versions]
+  SEQ --> WAL[WAL Append and fsync]
+  WAL --> APPLY[Apply events to Orderbook and state]
+  APPLY --> IDX[Update idempotency index]
+  IDX --> REPLY[Reply to HTTP]
+  WAL --> FILE[(WAL file)]
+  APPLY --> SNAP[(Explicit Snapshot)]
+
 ```
 
 - **为什么选事件批次 WAL**：单写者天然串行；事件自包含可确定性重放；避免重放随机/时间/不稳定排序；后续支持审计、查询投影和 Snapshot；复杂度低于命令重放+随机状态修复。
@@ -642,3 +626,32 @@ HTTP Handler（格式/参数校验，提交 Command，等待 Reply）
 ---
 
 **本阶段交付物仅为 `docs/STAGE2_DESIGN_REPORT.md`，未修改任何业务代码、测试、配置、依赖或数据库，未提交、未推送、未部署。等待审核；不进入步骤 2.2。**
+
+
+---
+
+## 11. 文档整理后的演进状态与历史待决项处置
+
+本节为历史提案提供后续状态索引，不改写原始调查结论，也不声称 Stage 2 已实现 Stage 3 的账户资金能力。
+
+| 历史议题 | 后续状态 | 证据与边界 |
+|---|---|---|
+| WAL 与 Apply 顺序 | Stage 2 已采用 WAL Append/fsync 后 Apply 并发布；Apply 失败进入 fail-stop | 2.3.4 实施与专项审查报告，结论限于其测试范围 |
+| EventBatch | Stage 2 已采用一条状态变更命令对应一个 EventBatch | 2.3.1/2.3.2 报告；Stage 3 V2 新增字段不属于 V1 |
+| Sequence | 已区分 EventSequence、WALSequence、CommandSequence、OrderID、TradeID、OrderVersion | 2.3.1–2.3.4 报告，不得混用 |
+| 失败命令 | CommandRejected 是同步结果，不是 DomainEvent，不进 WAL、不分配持久化序号；OrderRejected 是持久化订单事件 | 2.3.1/2.3.2 与 Stage 3 V1 兼容契约 |
+| 幂等 | Stage 2 已有持久化幂等结果与恢复路径；V1 Scope 为 PLACE_LIMIT、PLACE_MARKET、CANCEL | 2.3.2/2.3.4；不能把 Stage 3 管理命令 Scope 回写为 V1 |
+| 数值精度 | Stage 2 主路径采用定点整数与精确十进制解析，float64 不是价格/数量主路径 | 2.3.1/2.3.2 |
+| WAL 轮转/自动 Snapshot | 未实现为已验收能力；Stage 2 使用单 WAL 文件、显式 Snapshot | 2.3.3/2.3.5 |
+| 多市场与文件锁 | 单 WAL/全局顺序、本地文件锁；平台和网络文件系统语义受限 | 2.3.3/2.3.4，不外推到 NFS/SMB |
+
+### 11.2 验收与能力边界
+
+- 2.3.1–2.3.5 完成领域事件、事件化执行、WAL、Engine 持久化接入、Snapshot 与启动恢复。
+- 2.3.6-A 建立测试基础设施；B 覆盖报告列出的 WAL 故障与子进程崩溃场景；C 覆盖报告列出的 Snapshot 边界与组合恢复场景。
+- 真实断电、OS/内核崩溃、硬件写缓存丢失保持 UNKNOWN / NOT COVERED。SIGKILL 只证明进程强制终止路径。
+- Stage 2 没有实现 Account、Asset、Journal、Reservation、Funded Order 或资金结算；这些属于 Stage 3 后续实施范围。
+
+### 11.3 文档权威关系
+
+早期设计记录 < 后续实施报告 < 对应专项审查与测试实施证据；测试计划只定义规格，不证明执行。Stage 3 六份冻结文档是 Stage 3 设计契约，不是 Stage 2 实现证明。
