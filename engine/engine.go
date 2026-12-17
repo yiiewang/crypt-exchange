@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
+	"sync/atomic"
 
-	"github.com/cloakscn/crypto-exchange/orderbook"
+	"github.com/cloakscn/crypto-exchange/domain"
 )
 
 type OrderType string
@@ -22,6 +24,16 @@ const (
 	MarketETH Market = "ETH"
 )
 
+// Default ETH integration configuration. Production market precision remains
+// configuration-driven; these values preserve the existing Go/HTTP API numeric
+// representation (two decimal places) while all state is stored as fixed point.
+const (
+	DefaultPriceScale int64             = 100
+	DefaultQtyScale   int64             = 100
+	DefaultTickSize   domain.PriceTicks = 1
+	DefaultLotSize    domain.QtyUnits   = 1
+)
+
 var (
 	ErrEngineClosed          = errors.New("engine closed")
 	ErrMarketNotFound        = errors.New("market not found")
@@ -30,6 +42,10 @@ var (
 	ErrInsufficientLiquidity = errors.New("insufficient liquidity")
 	ErrInvalidCommand        = errors.New("invalid command")
 	ErrReplyChannelRequired  = errors.New("reply channel must be buffered with capacity >= 1")
+	ErrIdempotencyConflict   = domain.ErrIdempotencyConflict
+	ErrInternalState         = errors.New("internal state error")
+	ErrEngineFailed          = errors.New("engine fail-stop")
+	ErrFailStop              = ErrEngineFailed
 )
 
 type CommandType uint8
@@ -43,9 +59,15 @@ const (
 type PlaceOrderArgs struct {
 	Type   OrderType // 订单类型（市价单或限价单）
 	Bid    bool      // 是否为买方订单（true 为买，false 为卖）
-	Size   float64   // 订单数量
-	Price  float64   // 订单价格（仅限价单使用，市价单忽略）
+	Size   float64   // 旧版数量输入（仅在 UseFixedPoint=false 时使用）
+	Price  float64   // 旧版价格输入（仅限价单且 UseFixedPoint=false 时使用）
 	Market Market    // 交易市场
+
+	// Stage 2.3.2 fixed-point boundary used by HTTP and new callers.
+	UseFixedPoint bool
+	PriceTicks    domain.PriceTicks
+	QtyUnits      domain.QtyUnits
+	ClientOrderID string
 }
 
 type CancelOrderArgs struct {
@@ -65,6 +87,11 @@ type Command struct {
 	Cancel  *CancelOrderArgs
 	GetBook *GetBookArgs
 	Reply   chan Reply
+
+	// Optional command-level idempotency metadata.
+	IdempotencyKey string
+	ClientID       string
+	RequestID      string
 }
 
 type MatchedOrder struct {
@@ -93,13 +120,29 @@ type Reply struct {
 	Matches  []MatchedOrder
 	Book     *BookSnapshot
 	Err      error
+
+	// Stage 2.3.2 metadata (zero for non-event commands such as GET /book).
+	CommandSequence    uint64
+	WALSequence        uint64
+	EventSequenceStart uint64
+	EventSequenceEnd   uint64
+	OrderID            uint64
+	IdempotentReplay   bool
 }
 
-// Engine is the single owner of all orderbooks. Commands are executed serially
-// by one goroutine; callers must not access orderbooks directly.
+// Engine is the single writer and sole owner of the published domain
+// StateStore. HTTP handlers must use Engine commands, never StateStore directly.
 type Engine struct {
-	orderbooks map[Market]*orderbook.Orderbook
-	seq        uint64
+	state   atomic.Pointer[domain.StateStore]
+	markets map[Market]domain.MarketSpec
+	seq     uint64
+	wal     walHandle
+	cleanup func() error
+	applyFn func(*domain.StateStore, domain.EventBatch) (*domain.StateStore, error)
+
+	snapshotPath  string
+	snapshotHooks snapshotHooks
+	snapshotMu    sync.Mutex
 
 	cmds chan Command
 	stop chan struct{}
@@ -108,23 +151,90 @@ type Engine struct {
 	mu        sync.RWMutex
 	closed    bool
 	closeOnce sync.Once
+	closeErr  error
+
+	failMu  sync.RWMutex
+	failErr error
+}
+
+// DefaultMarketSpec returns the compatibility default fixed-point spec.
+func DefaultMarketSpec() domain.MarketSpec {
+	return domain.MarketSpec{
+		PriceScale: DefaultPriceScale,
+		QtyScale:   DefaultQtyScale,
+		TickSize:   DefaultTickSize,
+		LotSize:    DefaultLotSize,
+	}
+}
+
+func defaultMarketSpecs() map[Market]domain.MarketSpec {
+	return map[Market]domain.MarketSpec{
+		MarketETH: DefaultMarketSpec(),
+	}
+}
+
+// MarketSpecFor returns the configured fixed-point spec for a market.
+func MarketSpecFor(market Market) (domain.MarketSpec, error) {
+	spec, ok := defaultMarketSpecs()[market]
+	if !ok {
+		return domain.MarketSpec{}, ErrMarketNotFound
+	}
+	return spec, nil
+}
+
+// MarketSpecFor returns this engine's fixed-point spec for a market.
+func (e *Engine) MarketSpecFor(market Market) (domain.MarketSpec, error) {
+	spec, ok := e.markets[market]
+	if !ok {
+		return domain.MarketSpec{}, ErrMarketNotFound
+	}
+	return spec, nil
 }
 
 func NewEngine() *Engine {
-	e := &Engine{
-		orderbooks: map[Market]*orderbook.Orderbook{
-			MarketETH: orderbook.NewOrderbook(),
-		},
-		cmds: make(chan Command, 1024),
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
+	return NewEngineWithMarketSpecs(defaultMarketSpecs())
+}
+
+// NewEngineWithMarketSpecs creates an Engine with explicit market specs backed
+// by a temporary WAL directory that is removed on Close.
+func NewEngineWithMarketSpecs(specs map[Market]domain.MarketSpec) *Engine {
+	return newEphemeralEngine(specs)
+}
+
+// StateSnapshot returns an independent deep copy of the currently published
+// domain state. It is intended for inspection/tests; HTTP handlers do not use it.
+func (e *Engine) StateSnapshot() *domain.StateStore {
+	current := e.state.Load()
+	if current == nil {
+		return nil
 	}
-	go e.run()
-	return e
+	return current.Clone()
+}
+
+func (e *Engine) currentState() *domain.StateStore {
+	current := e.state.Load()
+	if current == nil {
+		return domain.NewStateStore()
+	}
+	return current
 }
 
 func (e *Engine) run() {
-	defer close(e.done)
+	defer func() {
+		var errs []error
+		if e.wal != nil {
+			if err := e.wal.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("engine: close WAL: %w", err))
+			}
+		}
+		if e.cleanup != nil {
+			if err := e.cleanup(); err != nil {
+				errs = append(errs, fmt.Errorf("engine: cleanup WAL: %w", err))
+			}
+		}
+		e.closeErr = errors.Join(errs...)
+		close(e.done)
+	}()
 	for {
 		select {
 		case cmd := <-e.cmds:
@@ -144,7 +254,7 @@ func (e *Engine) run() {
 
 func (e *Engine) exec(cmd Command) {
 	reply := e.execute(cmd)
-	if reply.Err == nil {
+	if reply.Err == nil && !reply.IdempotentReplay {
 		e.seq++
 		reply.Sequence = e.seq
 	}
@@ -154,120 +264,36 @@ func (e *Engine) exec(cmd Command) {
 func (e *Engine) execute(cmd Command) (reply Reply) {
 	defer func() {
 		if r := recover(); r != nil {
-			if err, ok := r.(error); ok {
-				reply = Reply{Err: fmt.Errorf("%w: %v", ErrInsufficientLiquidity, err)}
-				return
-			}
-			reply = Reply{Err: fmt.Errorf("%w: %v", ErrInsufficientLiquidity, r)}
+			// Internal panic is a fail-stop condition, never a business rejection.
+			reply = Reply{Err: e.failStop(fmt.Errorf("%w: panic: %v", ErrInternalState, r))}
 		}
 	}()
 
 	switch cmd.Type {
 	case CmdPlaceOrder:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
 		if cmd.Place == nil {
 			return Reply{Err: fmt.Errorf("%w: missing place order args", ErrInvalidCommand)}
 		}
-		return e.placeOrder(*cmd.Place)
+		return e.executePlaceOrder(cmd, *cmd.Place)
 	case CmdCancelOrder:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
 		if cmd.Cancel == nil {
 			return Reply{Err: fmt.Errorf("%w: missing cancel order args", ErrInvalidCommand)}
 		}
-		return e.cancelOrder(*cmd.Cancel)
+		return e.executeCancelOrder(cmd, *cmd.Cancel)
 	case CmdGetBook:
 		if cmd.GetBook == nil {
 			return Reply{Err: fmt.Errorf("%w: missing get book args", ErrInvalidCommand)}
 		}
-		return e.getBook(*cmd.GetBook)
+		return e.executeGetBook(*cmd.GetBook)
 	default:
 		return Reply{Err: fmt.Errorf("%w: unknown command type %d", ErrInvalidCommand, cmd.Type)}
 	}
-}
-
-func (e *Engine) placeOrder(args PlaceOrderArgs) Reply {
-	ob, ok := e.orderbooks[args.Market]
-	if !ok {
-		return Reply{Err: ErrMarketNotFound}
-	}
-
-	switch args.Type {
-	case LimitOrder:
-		order := orderbook.NewOrder(args.Bid, args.Size)
-		ob.PlaceLimitOrder(args.Price, order)
-		return Reply{}
-	case MarketOrder:
-		order := orderbook.NewOrder(args.Bid, args.Size)
-		matches := ob.PlaceMarketOrder(order)
-		matched := make([]MatchedOrder, len(matches))
-		for i, match := range matches {
-			makerID := match.Bid.Id
-			if order.Bid {
-				makerID = match.Ask.Id
-			}
-			matched[i] = MatchedOrder{
-				ID:    makerID,
-				Price: match.Price,
-				Size:  match.SizeFilled,
-			}
-		}
-		return Reply{Matches: matched}
-	default:
-		return Reply{Err: ErrInvalidOrderType}
-	}
-}
-
-func (e *Engine) cancelOrder(args CancelOrderArgs) Reply {
-	ob, ok := e.orderbooks[args.Market]
-	if !ok {
-		return Reply{Err: ErrMarketNotFound}
-	}
-
-	order, ok := ob.Orders[args.OrderID]
-	if !ok || order.Limit == nil {
-		return Reply{Err: ErrOrderNotFound}
-	}
-	if err := ob.CancelOrder(order); err != nil {
-		return Reply{Err: err}
-	}
-	return Reply{}
-}
-
-func (e *Engine) getBook(args GetBookArgs) Reply {
-	ob, ok := e.orderbooks[args.Market]
-	if !ok {
-		return Reply{Err: ErrMarketNotFound}
-	}
-
-	snapshot := &BookSnapshot{
-		TotalBidVolume: ob.BitTotalVolume(),
-		TotalAskVolume: ob.AskTotalVolume(),
-		Asks:           []OrderSnapshot{},
-		Bids:           []OrderSnapshot{},
-	}
-
-	for _, limit := range ob.Asks() {
-		for _, order := range limit.Orders {
-			snapshot.Asks = append(snapshot.Asks, OrderSnapshot{
-				ID:        order.Id,
-				Price:     limit.Price,
-				Size:      order.Size,
-				Bid:       order.Bid,
-				Timestamp: order.Timestamp,
-			})
-		}
-	}
-	for _, limit := range ob.Bids() {
-		for _, order := range limit.Orders {
-			snapshot.Bids = append(snapshot.Bids, OrderSnapshot{
-				ID:        order.Id,
-				Price:     limit.Price,
-				Size:      order.Size,
-				Bid:       order.Bid,
-				Timestamp: order.Timestamp,
-			})
-		}
-	}
-
-	return Reply{Book: snapshot}
 }
 
 // Submit enqueues cmd and waits for its reply or until ctx is done. The command
@@ -333,9 +359,17 @@ func (e *Engine) Wait(ctx context.Context, reply <-chan Reply) (Reply, error) {
 	}
 }
 
-// Close stops accepting new commands, drains already enqueued commands, and
-// waits for the engine goroutine to exit. Close is idempotent.
+// Close stops accepting new commands, drains already enqueued commands, closes
+// the WAL, and waits for the engine goroutine to exit. Close is idempotent.
 func (e *Engine) Close() {
+	if err := e.CloseWithError(); err != nil {
+		fmt.Fprintf(os.Stderr, "engine close error: %v\n", err)
+	}
+}
+
+// CloseWithError is Close that also returns any WAL or cleanup close error
+// without ignoring it. It is idempotent.
+func (e *Engine) CloseWithError() error {
 	e.closeOnce.Do(func() {
 		e.mu.Lock()
 		e.closed = true
@@ -343,6 +377,7 @@ func (e *Engine) Close() {
 		e.mu.Unlock()
 		<-e.done
 	})
+	return e.closeErr
 }
 
 func deliver(reply chan<- Reply, res Reply) {

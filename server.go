@@ -1,0 +1,88 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/labstack/echo"
+)
+
+func defaultWALPath() string {
+	if path := os.Getenv("WAL_PATH"); path != "" {
+		return path
+	}
+	return filepath.Join("data", "wal", "wal.log")
+}
+
+func registerRoutes(e *echo.Echo, ex *Exchange) {
+	e.GET("/book/:market", ex.handleGetBook)
+	e.POST("/order", ex.handlePlaceOrder)
+	e.DELETE("/order/:id", ex.cancelOrder)
+}
+
+func runServer(addr, walPath string) error {
+	if dir := filepath.Dir(walPath); dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create WAL directory: %w", err)
+		}
+	}
+	ex, err := NewExchangeWithWAL(walPath)
+	if err != nil {
+		return fmt.Errorf("initialize exchange: %w", err)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return errors.Join(fmt.Errorf("listen %s: %w", addr, err), ex.CloseWithError())
+	}
+	stop := make(chan struct{})
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		<-sigCh
+		close(stop)
+	}()
+	return serveListener(ln, ex, stop)
+}
+
+// serveListener runs the HTTP server until it fails or stop is closed. On stop
+// it first shuts down the HTTP server (stop accepting requests, wait for active
+// handlers), then closes the Engine and WAL.
+func serveListener(ln net.Listener, ex *Exchange, stop <-chan struct{}) error {
+	e := echo.New()
+	e.HTTPErrorHandler = httpErrorHandler
+	registerRoutes(e, ex)
+	srv := &http.Server{Handler: e}
+
+	serveErrCh := make(chan error, 1)
+	go func() {
+		serveErrCh <- srv.Serve(ln)
+	}()
+
+	var serveErr error
+	select {
+	case err := <-serveErrCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			serveErr = err
+		}
+	case <-stop:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownErr := srv.Shutdown(ctx)
+		cancel()
+		srvErr := <-serveErrCh
+		if errors.Is(srvErr, http.ErrServerClosed) {
+			srvErr = nil
+		}
+		serveErr = errors.Join(shutdownErr, srvErr)
+	}
+	closeErr := ex.CloseWithError()
+	return errors.Join(serveErr, closeErr)
+}
