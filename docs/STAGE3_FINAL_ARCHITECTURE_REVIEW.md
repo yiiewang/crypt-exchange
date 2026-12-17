@@ -1,133 +1,53 @@
-# Stage 3 最终架构审查报告
+# Stage 3 最终架构审查报告（修订候选）
 
-> 审查对象：Stage 3 五份设计文档
-> 基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142
-> 结论：CONDITIONAL PASS（设计基线候选）
-> 实施授权：未授予
-> 本报告是设计审查，不是代码验收报告。
+> 审查对象：Stage 3 五份设计文档。代码基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142。
+> 状态：待独立审查；本报告不是 PASS 验收结论。Stage 3 实施授权：未授予。
 
-## 1. 审查范围
+## 1. 范围与证据边界
+审查文件：STAGE3_ARCHITECTURE.md、STAGE3_EVENT_SCHEMA.md、STAGE3_APPLY_DESIGN.md、STAGE3_MIGRATION_DESIGN.md、STAGE3_TEST_PLAN.md。本文审查设计一致性，不表示 Stage 3 代码或测试已完成。Stage 2 源码事实只适用于指定 dev commit；文档设计不能反向描述为现有代码能力。
 
-- STAGE3_ARCHITECTURE.md
-- STAGE3_EVENT_SCHEMA.md
-- STAGE3_APPLY_DESIGN.md
-- STAGE3_MIGRATION_DESIGN.md
-- STAGE3_TEST_PLAN.md
+## 2. Stage 2 基线摘要（实施前须复核）
+Stage 2 StateStore 有交易订单、OrderBook、Trade、幂等索引和交易游标，尚无 Account、Asset、Balance、Journal、Posting、Reservation。历史 DomainEvent Market 非空；CommandType 为 PLACE_LIMIT、PLACE_MARKET、CANCEL；WAL Codec 显式分发历史事件；Frame Timestamp 与 DomainEvent.Timestamp/Batch.CreatedAt 独立；Snapshot V1 不含资金状态；Replay 只 Apply、不撮合。幂等身份是 ClientID+Scope+Key，结果保留 RequestHash、OrderID、ExecutionStatus、OriginalResponseSummary、MatchesSummary、序号和版本等字段，须以真实 PersistedCommandResult/索引结构为准。
 
-审查维度：架构边界、交易正确性、Ledger、Reservation、序列、幂等、Candidate Apply、WAL、Snapshot、Migration、并发和测试质量。
+## 3. 本轮必须关闭的缺陷
+1. **CRITICAL：成交账务方向。** 普通内部成交是用户间直接资产转移，不经过 EXCHANGE_CUSTODY。Quote：Buyer USER_RESERVED Debit→Seller USER_AVAILABLE Credit，价格改善退回 Buyer USER_AVAILABLE；Base：Seller USER_RESERVED Debit→Buyer USER_AVAILABLE Credit。Quote/Base Journal 各自单资产平衡。Apply 从 Trade/Order/Reservation 独立复算；测试断言完整 Posting。
+2. **HIGH：幂等身份。** 保留 (ClientID,Scope,Key)、RequestHash 和完整 PersistedCommandResult/MatchesSummary；OriginalResponseSummary 不等于 HTTP 原始字节。
+3. **HIGH：只读 Scanner。** 不使用会截断 torn tail 的 wal.Open；只读 Frame Scanner 暴露 WALSequence、Timestamp、Batch、Offset；Header/Payload/CRC/序列/解码错误分类明确。
+4. **HIGH：系统命令序列。** 所有成功状态变更 Batch 有 CommandSequence；V1 三命令编码不变；V2 管理/资金/Migration 命令封闭定义；Migration 初始化命令接续历史最大值+1。
+5. **MEDIUM：订单守恒。** REJECTED Remaining/Filled/Canceled=0，不进簿且无资金事实；其他状态分别约束，不能套统一公式。
+6. **HIGH：字段级 Schema。** Envelope、Scope、PayloadVersion、必填字段、零值、ID/引用、唯一键、金额、状态迁移、Apply 复算、Replay 规则和 V1/V2 Decoder 完整定义。
+7. **CRITICAL：Candidate/WAL 时序。** Candidate Apply 使用 expected；AppendExpected 在 WAL 锁内验证 expected==last+1 并 fsync；返回真实序号；匹配后发布同一 Candidate；不确定时 fail-stop。
+8. **HIGH：Migration 完整前缀。** 目标 WAL 从 1 包含完整历史；Source→Target WAL 映射、Event 映射、CommandSequence 衔接和 Frame Timestamp 保留；Snapshot cursor 指向真实 Batch；CURRENT rename 后 dir fsync 失败 UNKNOWN；V2 首次写入后禁止无条件回滚。
 
-## 2. Stage 2 源码基线摘要
-
-以 dev 提交 508ab4eac3b0c723109b27c3b2a45711501ed142 为基线：
-- StateStore 有 MarketSpecs、Orderbooks、Orders、Trades、IdempotencyIndex 和各类游标；
-- 尚无 Account、Asset、Balance、Journal、Posting、Reservation；
-- Orderbook/Limit/Order 存在共享指针引用拓扑；
-- DomainEvent 当前 Market 非空，CommandType 仅 PLACE_LIMIT、PLACE_MARKET、CANCEL；
-- Stage 2 commitBatch 是轻量候选校验 → WAL Append/fsync → ApplyBatch → Store；
-- ApplyBatch 使用 Clone、逐事件 Apply 和不变量校验；
-- Legacy Trade Apply 存在 TradeExecuted → Maker 状态 → Taker 状态顺序约束；
-- Replay 只 Apply 事件，不重新撮合；
-- WAL Frame 为 32-byte header + JSON payload，CRC32 IEEE，WALSequence 连续；
-- Snapshot 使用临时文件、文件 fsync、rename、目录 fsync；
-- 普通启动使用 Snapshot + 增量 Replay，未强制完整 WAL 前缀等价验证。
-
-上述是 Stage 2 基线，不表示 Stage 3 代码已存在。
-
-## 3. 总体结论
-
-CONDITIONAL PASS。Stage 3 采用单机 Single Writer、Event Sourcing、WAL、Snapshot、Candidate Apply、Double-entry Ledger 和 Reservation 的方向与现有架构兼容。第一版无需分布式共识或多节点撮合。
-
-五份设计文档是新编制的设计基线候选。实施前仍须按真实源码核对所有接口细节；本报告不能替代源码核对和测试执行。
-
-## 4. 核心决策
-
-### 4.1 权威关系
-WAL 是持久化事实；Journal/Posting 是不可变账务事实；Balance 是账本派生投影；Reservation 表示订单资金占用生命周期；ReservationEntry 是不可变审计投影；Orderbook 是订单投影；Snapshot 是恢复检查点。
-
-### 4.2 Candidate Apply
-Stage 3 顺序必须为 Candidate Apply → 完整领域校验 → WAL Append/fsync → 发布同一 Candidate。不得 WAL 后再执行可能失败的完整 Apply。Candidate Apply 错误不得增长 WAL。WAL 成功后发布前崩溃由 Replay 恢复。
-
-### 4.3 金额精度
-价格、数量、金额使用定点整数。限价买采用累计预算差分。每笔 QuoteAmount 必须大于零，不得补足。
-
-### 4.4 Legacy/Funded
-历史 Legacy 不补造账务事实。Funded Order 必须有 Reservation；Funded Trade 必须完整结算。禁止跨 Origin 撮合。资金激活前必须无活跃 Legacy 订单。
-
-## 5. 四项关键修订的最终决策
-
-### R1：EventSequence / Migration
-历史 EventSequence、CommandSequence、OrderID、TradeID 和历史引用保留。迁移初始化事件追加在历史最大 EventSequence 之后。目标 WALSequence 独立从 1 连续分配并保留 Source→Target 映射。默认历史事件一对一转换；若扩展事件数量，必须逐事件映射并同步所有引用，否则禁止迁移。
-
-### R2：GLOBAL / MARKET Scope
-v1 固定历史 Market-scoped 解码。v2 每事件显式 EventScope。GLOBAL 要求 Market 为空；MARKET 要求 Market 非空且存在。不允许零值推断。混合 Scope Batch 按 EventSequence Apply。
-
-### R3：Journal / ReservationEntry
-Journal SourceType 与 ReservationEntry SourceType 是独立 enum/命名空间。Journal 最多关联一个 Reservation；每条 Entry 必须且只能关联一个 Journal；一个 Journal 可对应同一 Reservation 的多条 Entry。Journal.ReservationID 必须与 Entry.ReservationID 一致。Quote Journal 关联 Buyer Reservation；Base Journal 关联 Seller Reservation。Buyer Consumed + Released Entry 金额之和等于 Buyer Reserved Debit。Reservation Version 创建为 1，CREATED 不额外递增。
-
-### R4：Order / Reservation 终态
-Funded NEW/OPEN/PARTIALLY_FILLED 必须有 ACTIVE Reservation 且 Remaining>0；Funded FILLED/CANCELED 必须 Remaining=0；Funded REJECTED 不得遗留 Reservation 或资金事实；Legacy 不要求 Reservation。Filled 不得撤单释放；Canceled 不得继续成交。订单与 Reservation 终态同 Batch 验证。
-
-## 6. 其他决策
-
-- Account.Sequence 是账户聚合版本，每 Batch 每受影响账户恰好 +1；
-- 新账户创建时 Sequence=1；
-- 第一版 Account 仅 ACTIVE/FROZEN，不开放 CLOSED；
-- FROZEN 禁止新订单/入账，但已有订单可成交、可撤单；
-- 第一版不支持手续费、冲正、部分撤单、真实链上提现；
-- 每个 Funded Order 恰好一个 Reservation；
-- 第一版禁止同 Account 自成交；
-- Journal 每资产独立平衡；
-- SYSTEM AccountID 显式非零；
-- 模拟入账使用独立 CreditID；
-- 幂等结果进入 WAL 和 Snapshot。
-
-## 7. Migration 持久化风险
-
-源 WAL Scanner 必须只读；目标 WAL 必须包含从 Sequence 1 开始的完整转换历史前缀；Snapshot Full Replay 与 Incremental Replay 逐字段比较；Frame timestamp 保留；CURRENT rename 后根目录 fsync 失败为 UNKNOWN；v2 首次成功写入后禁止无条件回滚。真实断电和硬件缓存丢失不能由 SIGKILL 证明。
-
-## 8. 测试审查门槛
-
-必须建立独立 Trading、Ledger、Reservation、Idempotency Reference。不得只依赖 ValidateInvariants。覆盖精度/溢出、Ledger 模板、Reservation 生命周期、Funded Limit/Market、Settlement Group、Cancel、Legacy/Funded 隔离、Candidate Apply、WAL 故障、Snapshot 边界、Migration 双重 Replay、Race、子进程崩溃和固定种子随机模型测试。
-
-## 9. 状态矩阵
-
-| 项目 | 设计审查状态 | 说明 |
+## 4. 架构判断与当前证据
+| 维度 | 必须满足 | 当前状态 |
 |---|---|---|
-| Single Writer | PASS | 架构约束明确 |
-| Ledger 模型 | PASS | 账务权威关系明确 |
-| Reservation 守恒 | PASS | 生命周期规则明确 |
-| Trade Settlement | PASS | 结算组和摘要明确 |
-| Candidate Apply | PASS | 提交顺序明确 |
-| EventScope | PASS | v1/v2 规则明确 |
-| EventSequence Migration | CONDITIONAL | 需实现和测试映射 |
-| WALSequence Migration | CONDITIONAL | 需验证完整前缀 |
-| Snapshot/Migration | CONDITIONAL | 需实现级故障注入 |
-| Race | NOT YET EXECUTED | 无 Stage 3 实测证据 |
-| 子进程 SIGKILL | NOT YET EXECUTED | 无 Stage 3 实测证据 |
-| 真实断电 | UNKNOWN | 当前环境无法证明 |
-| Stage 3 生产代码 | NOT IMPLEMENTED | 未授权实施 |
+| Single Writer | 所有写经 Engine | Stage 2 已有基线；V2 未实现 |
+| Ledger | 用户间直接结算、Journal 不可变 | 设计明确；无代码证据 |
+| Balance | Journal 派生、独立 Reference | 设计明确；无测试证据 |
+| Reservation | 守恒、追加 Entry、Journal 关联 | 设计明确；无代码证据 |
+| Settlement | 每 Funded Trade 完整结算组 | 设计明确；无测试证据 |
+| Idempotency | 复合身份及完整结果 | 需源码 DTO 核对 |
+| Candidate | Apply→AppendExpected/fsync→同 Candidate 发布 | 需新增/核实 API |
+| Snapshot | 完整资金状态及双路径比较 | 未实现 |
+| Migration | 只读 Scanner、完整前缀、Generation 发布 | 未实现 |
 
-## 10. 实施前源码核对
+## 5. 核心不变量
+Journal 每资产独立平衡；用户 Available/Reserved 从对应科目投影；系统科目独立；Balance.Reserved=Reservation Remaining 汇总；Reservation Initial=Remaining+Consumed+Released；每 Funded Order 一个 Reservation；每 Funded Trade 一个完整 Settlement Group；普通成交不经过 EXCHANGE_CUSTODY；订单按状态校验、REJECTED 无资金事实；Account.Sequence 每 Batch 每受影响账户 +1；各类 ID/Sequence/Version 独立；Replay 不撮合；Snapshot 与 WAL 前缀逐字段一致。
 
-1. EventBatch、DomainEvent、EventType、Codec 真实结构；
-2. v1/v2 Decoder 分流和未知字段策略；
-3. WALSequence 分配权威和 Append 返回值；
-4. Engine 如何保存 Candidate 并发布同一对象；
-5. StateStore Clone 完整引用拓扑；
-6. Trade pendingStage 严格顺序；
-7. Snapshot DTO、SchemaVersion 和资金状态持久化；
-8. WAL Scanner 是否只读；
-9. Frame timestamp 读写能力；
-10. Snapshot/Close 并发和目录 fsync 平台行为。
+## 6. 测试审查门槛
+最终实现审查必须逐项标 PASS/FAIL/UNKNOWN/NOT COVERED，并区分设计要求与实际执行。要求独立 Trading/Ledger/Reservation/Idempotency Reference；完整 Posting 对比；精度/溢出/累计预算；Funded Limit/Market/Settlement/Cancel；Candidate 失败不写 WAL、AppendExpected 锁内验证、fsync/发布边界；Snapshot 完整状态/并发/目录 fsync；Migration 原始字节只读、完整前缀、映射、Timestamp、双路径 Replay；Race、子进程 SIGKILL、固定种子模型测试。
+SIGKILL 仅证明进程崩溃，不证明 OS crash/断电/硬件缓存丢失；真实断电应 UNKNOWN。未执行测试不得标 PASS。
 
-任一源码事实与设计冲突，停止实施并提交差异报告，不得静默改变协议。
+## 7. Stage 3.1 实施阻断项
+1. 核对 Stage 2 PersistedCommandResult、IdempotencyIndexKey、EventBatch、CommandType、Snapshot DTO；
+2. 固定 V2 Schema/EventType/CommandType 数值、PayloadVersion、时间戳单位和严格解码；
+3. 验证 AppendExpected 与 Engine 单写者/Close 并发；
+4. 定义 V1 历史 CommandSequence 到 Migration 命令衔接；
+5. 固定只读 Scanner 错误分类、Frame Timestamp 和完整目标 WAL；
+6. 定义 V2 Snapshot 全量字段和双路径参考验证；
+7. 将测试计划拆分为可执行阶段验收项。
+源码与设计冲突时先提交差异报告并暂停，不得静默改协议。
 
-## 11. 实施拆分建议
-
-Domain/Schema v2 → Account/Asset/Ledger → Reservation → Funded Order → Trade Settlement → Cancel → Snapshot/Recovery → Migration → Final Verification。每阶段单独计划、授权、实施和验收。批准设计不等于批准全部阶段实施。
-
-## 12. 最终结论与权限
-
-设计结论：CONDITIONAL PASS，作为 Stage 3 设计基线候选。关闭文档交叉问题并完成源码核对后，可申请 Stage 3.1 实施授权。
-
-本报告不授予生产代码修改、测试代码修改、合并 dev 或部署权限。本次授权仅涵盖六份文档写入 stage3-design 分支并创建一次文档 Commit。
+## 8. 结论与权限
+本文件是待独立审查的修订候选，不宣称 Stage 3 设计已 PASS。独立审查关闭阻断项后才可更新设计结论。即使设计通过，也不自动授予 Stage 3.1 生产代码/测试代码修改、合并 dev、部署或发布权限。

@@ -1,173 +1,72 @@
 # Stage 3：Account & Ledger 测试计划
 
-> 状态：设计基线候选（CONDITIONAL PASS）
-> 本文是验收计划，不表示测试已经执行。
+> 统一修订候选；本文是测试规格，不代表测试已经执行。结果分类：PASS / FAIL / UNKNOWN / NOT COVERED。
 
-## 1. 原则与测试层次
+## 1. 独立参考模型
+建立独立 Trading Reference（价格优先/FIFO、生命周期、Trade 汇总）、Ledger Reference（从 Journal/Posting 重建每 Account/Asset/科目余额）、Reservation Reference（独立重放 Entry/Version/Status）、Idempotency Reference（ClientID/Scope/Key/Hash/原始结果）。不得复用生产 Planner、撮合、金额 helper、Balance Apply 或 Reservation Apply。比较订单/成交全字段、OrderBook 顺序、Limit.TotalVolume、所有游标和资金投影。
 
-正确性优先；关键不变量由独立参考模型复算，不能只调用生产 ValidateInvariants。Live Apply 和 Recovery Replay 共用事件应用核心。故障注入标明真实边界。结果分 PASS、FAIL、UNKNOWN、NOT COVERED。SIGKILL 只证明进程崩溃，不证明 OS crash 或真实断电。
+## 2. 精度与溢出
+JSON UseNumber/原始十进制文本；非法精度/tick/lot/非正数拒绝；禁止 float64 主路径；独立 math/big 计算 QuoteAmount；测试乘法溢出、除法余数、最大值；每笔 TradeQuote>0；最小合法价格×数量产生正 Quote 单位；验证限价买累计 BudgetDelta；不同成交拆分最终预算一致；价格改善释放非负；禁止补足和截断。
 
-测试层次：Unit、Property/Model、Integration、Recovery、Fault Injection、Subprocess、Race。
+## 3. Account / Asset / Market
+Account ID 非零唯一、创建 Sequence=1、只允许 ACTIVE/FROZEN；FROZEN 禁止新订单/入账但已有订单可成交/撤单；CLOSED 不可进入。Asset Scale 不可变、被引用不可删除。Market Base/Quote 不同且 ACTIVE，精度/Tick/Lot 一致，ConfigHash 覆盖完整配置。同账户自成交在 Planner/Apply 双重拒绝。
 
-## 2. 独立参考模型
+## 4. Ledger 模板（断言完整 Posting）
+| 业务 | Debit | Credit |
+|---|---|---|
+| 模拟入账 | SYSTEM EXTERNAL_CLEARING | USER USER_AVAILABLE |
+| 冻结 | USER USER_AVAILABLE | USER USER_RESERVED |
+| Quote 成交 | BUYER USER_RESERVED | SELLER USER_AVAILABLE；价格改善另 Credit BUYER USER_AVAILABLE |
+| Base 成交 | SELLER USER_RESERVED | BUYER USER_AVAILABLE |
+| 撤单 | USER USER_RESERVED | USER USER_AVAILABLE |
 
-- Trading Reference：独立实现价格优先、同价 FIFO、撮合数量、订单生命周期、Trade 汇总；不得复用生产 Planner/Orderbook 方法。
-- Ledger Reference：从 Journal/Posting 独立重建每 Account/Asset 科目余额和用户 Available/Reserved；不得复用生产 Balance projection。
-- Reservation Reference：独立重放 Entry，重建金额、Version、Status，验证 Entry 链和来源唯一键。
-- Idempotency Reference：独立记录 Key、RequestHash、原始结果，验证重启和 Snapshot 后语义。
+普通内部 Trade 不得出现 EXCHANGE_CUSTODY。Quote/Base Journal 分别单资产平衡。拒绝不平衡、跨资产抵销、Amount<=0、未知 Account/Asset、科目权限错误、多资产 Journal、非法 ReservationID、重复来源及任意平衡但业务模板错误的 Posting。Ledger Reference 全量重建并逐账户/资产/科目比较 Live Balance。
 
-比较 Order/Trade 全字段、Orderbook 顺序、Limit.TotalVolume、所有游标和资金投影。
+## 5. Credit 与 Reservation
+CreditID 独立；验证账户/资产状态、金额、幂等 Hash，重复请求返回原结果，不同 Hash 冲突；失败无部分账务。Reservation 验证创建冻结、成交消耗、价格改善释放、撤单释放、多次成交 Entry 连续；CREATED Version=1，后续每条金额变化 Version+1；Entry 只追加；唯一键正确；每 Entry 恰好一个 Journal；Journal 最多关联一个 Reservation；共享 Journal 多 Entry 汇总等于 Posting；终态不可变；Remaining 汇总等于 Balance.Reserved。
 
-## 3. 数值精度与预算
+## 6. Funded Order / 拒绝
+Limit Buy 按原始限价数量冻结 Quote，累计预算差分、价格改善和完全成交归零正确。Limit Sell/Market Sell 冻结 Base。Market Buy 先完整 MatchPlan，逐笔 Quote 总和冻结；流动性不足拒绝且不冻结；Apply 独立复算。零 Quote 拒绝。
+CommandRejected 不分配 OrderID、不写 WAL、不持久化幂等；OrderRejected 分配 OrderID并持久化结果，但无 Reservation/Journal/资金事实。订单守恒按状态：NEW Original=Remaining；OPEN/PARTIALLY_FILLED Original=Remaining+Filled；FILLED Original=Filled；CANCELED Original=Filled+Canceled；REJECTED Remaining/Filled/Canceled 均为 0、不进簿且无资金事实。
 
-- JSON 使用 UseNumber/原始十进制文本；
-- 非法小数位、超精度、非正数、非法 Tick/Lot、溢出拒绝；
-- 禁止 float64 主路径；
-- math/big 独立计算 QuoteAmount；
-- 测边界值、最大值、乘法溢出和除法余数；
-- 最小合法价格×数量必须产生正 Quote 最小单位；
-- 每笔 TradeQuote>0；
-- 验证累计限价买 BudgetDelta；
-- 不同成交拆分下相同累计数量最终预算一致且 Reservation 归零；
-- 价格改善释放非负且公式一致；
-- 不允许舍入补足或静默截断。
+## 7. Trade Settlement Group
+每 Funded Trade 恰好一个 TradeExecuted、TradeSettled、Quote Journal、Base Journal 和双方 Reservation mutations。验证 Trade/Account/Reservation/Asset/Amount/Journal ID 全部一致；Quote Journal 关联 Buyer Reservation，Base Journal 关联 Seller Reservation；Buyer Consumed+Released Entry 可共享 Quote Journal，金额和等于 Buyer USER_RESERVED Debit；Seller Debit 等于 Seller Consumed；Seller Base Released=0。缺失/重复/错关联/篡改均拒绝。同 Batch 同账户多 Trade 的 Account.Sequence 只加一次。
 
-## 4. Account / Asset / Market
+## 8. Cancel / Legacy
+仅活动订单全量撤单，释放剩余 Reservation；Journal、Entry、OrderCanceled 同 Batch；Filled 不可撤，Canceled 不重复释放。V1 Legacy Replay 无资金事实；Legacy/Funded 不跨 Origin；V2 新单显式 FUNDED；Funds flags 单向；激活前无活跃 Legacy；不得为 Legacy Trade 补账务。
 
-- AccountCreated Sequence=1，ID 非零唯一；
-- ACTIVE/FROZEN 转换规则；
-- FROZEN 禁止新订单/入账，但已有订单可成交和撤单；
-- CLOSED 第一版不可创建或进入；
-- Asset Scale 创建后不可修改，被引用 Asset 不可删除；
-- Market Base/Quote 不同、存在且 ACTIVE；
-- Market 精度、Tick/Lot 与 Asset Scale 一致；
-- ConfigHash 覆盖全部配置；
-- 同 Account 自成交在 Planner 和 Apply 均拒绝。
+## 9. Candidate / WAL
+非法 Batch 在 Append 前拒绝，WAL/State 不变；Apply 失败 current 深层状态及共享引用拓扑不变；Clone 保留引用拓扑；expected 过期时 AppendExpected 锁内拒绝；Append 返回值与 Candidate expected 不同不得发布且 fail-stop；fsync 成功发布同一 Candidate；WAL 成功发布前 SIGKILL 后 Replay 包含 Batch；Replay 不重新撮合；AccountVersionChanges 与 AffectedAccounts 精确一致；Planner 篡改金额/Posting 被独立复算拒绝；SettlementGroup 不完整拒绝。
 
-## 5. Ledger 模板
-
-分别验证：
-- 模拟入账：SYSTEM EXTERNAL_CLEARING Debit / USER USER_AVAILABLE Credit；
-- 冻结：USER USER_AVAILABLE Debit / USER USER_RESERVED Credit；
-- 买方 Quote：USER USER_RESERVED Debit / SYSTEM EXCHANGE_CUSTODY Credit；
-- 卖方 Base：SYSTEM EXCHANGE_CUSTODY Debit / USER USER_RESERVED Credit；
-- 撤单释放：USER USER_RESERVED Debit / USER USER_AVAILABLE Credit。
-
-拒绝不平衡、跨资产抵销、Amount<=0、未知 Account/Asset、科目权限错误、多资产 Journal、非法 ReservationID、重复来源、任意平衡但业务模板错误的 Posting。
-
-## 6. 模拟入账
-
-CreditID 独立分配，不复用 OrderID/TradeID。验证幂等 Key/Hash、重复请求原始结果、不同 Hash 冲突。Account FROZEN、Asset INACTIVE、金额非法时拒绝。失败不产生部分 Journal/Posting/Balance。Replay 和 Snapshot 恢复一致。
-
-## 7. Reservation 生命周期
-
-测试创建冻结、成交消耗、价格改善释放、撤单释放、多次成交 Entry 连续、CREATED Version=1、每条后续金额变化 Entry Version +1、首条必须 CREATED、Entry 不可更新删除、Journal 最多关联一个 Reservation、一 Journal 多 Entry 汇总与 Posting 一致、终结 Reservation 不可变、Remaining 汇总等于 Balance.Reserved。
-
-## 8. Funded Order
-
-Limit Buy：按原始限价/数量冻结 Quote，多笔成交累计预算差分，价格改善释放，完全成交归零。
-
-Limit Sell：冻结 Base 数量，部分成交后剩余 Reservation 正确，完全成交归零。
-
-Market Sell：冻结原始 Base 数量，all-or-nothing。
-
-Market Buy：先生成完整 MatchPlan，按所有 Trade QuoteAmount 之和冻结；流动性不足拒绝且不冻结；Planner 与 Apply 独立复算一致；任一 Trade 金额为零则拒绝。
-
-CommandRejected 不分配 OrderID、不写 WAL；OrderRejected 分配 OrderID 并持久化原始结果。业务拒绝不能留下部分资金状态。
-
-## 9. Trade Settlement Group
-
-每个 Funded Trade 恰好一个 TradeExecuted、TradeSettled、Quote Journal、Base Journal，买卖双方 Reservation mutations 完整。
-
-验证摘要：Buyer/Seller Account、Reservation、Base/Quote Asset、BaseAmount、QuoteAmount、BuyerConsumedQuote、BuyerReleasedQuote、SellerConsumedBase、QuoteJournalID、BaseJournalID。
-
-验证 Quote/Base Journal 分别单资产平衡；Quote Journal 仅关联 Buyer Reservation；Base Journal 仅关联 Seller Reservation；买方 Consumed+Released Entry 可共享 Quote Journal；Buyer Reserved Debit 等于两条 Entry 总额；Seller Reserved Debit 等于 Seller Consumed Entry；Seller Base Released=0。缺失/重复事件、错误关联、金额篡改、Journal ID 错误均拒绝。同 Batch 多笔 Trade 同账户只使 Account.Sequence +1。
-
-## 10. Cancel
-
-仅活动订单允许撤单；只支持全部撤单。释放剩余 Reservation。Journal、Entry、OrderCanceled 同 Batch。Filled 不得撤单；Canceled 不得重复释放；释放金额与剩余 Reservation 完全一致。WAL/Apply/Replay 结果一致。
-
-## 11. Legacy / Funded 隔离
-
-v1 Legacy Replay 不要求资金事实；Legacy/Funded 不互相撮合；v2 新命令不能隐式 Legacy；FundsMode/Trading 单向状态；激活前无活跃 Legacy 订单；激活后只允许 Funded；不得为历史 Legacy Trade 补造 Journal/Reservation/TradeSettled。
-
-## 12. Candidate Apply
-
-- 非法 Batch 在 WAL Append 前拒绝；
-- Apply 错误后原 State 完全不变；
-- 深拷贝不泄漏可变指针；
-- EventSequence、CommandSequence、WALSequence 独立连续；
-- AccountVersionChanges 与 AffectedAccounts 精确相等；
-- Planner 金额篡改时 Apply 独立复算拒绝；
-- Settlement Group 缺失/重复拒绝；
-- Journal/Reservation/Balance/Orderbook 不变量验证；
-- WAL Append/fsync 成功后发布同一 Candidate；
-- Replay 只 Apply，不重新撮合。
-
-## 13. WAL / Engine 故障矩阵
-
+## 10. WAL 故障分类
 | 注入点 | 预期 |
 |---|---|
-| Candidate Apply 失败 | WAL 不增长、State 不变 |
-| WAL Append 前失败 | 不发布 |
-| 部分写入 | 按既有 torn-tail 规则恢复 |
-| WAL fsync 失败 | 不发布、Engine fail-stop |
-| WAL 成功、发布前 SIGKILL | 重启 Replay 包含该 Batch |
-| 发布后 HTTP 响应丢失 | 幂等重试返回原结果 |
-| Replay 中途失败 | 启动失败，不跳过 |
+| Candidate/Append 前失败 | 不增长 WAL、不发布 |
+| 部分 Frame 写入 | 按真实恢复协议验证，不能泛称断电 |
+| fsync 失败 | 不发布、Engine fail-stop |
+| WAL 成功发布前 SIGKILL | 重启 Replay 包含 Batch（仅进程崩溃） |
+| Replay 非法 Batch | 启动失败，不跳过 |
+| HTTP 响应丢失 | 同 Key/Hash 返回原结果 |
+必须记录注入是否处于真实 syscall/接口边界；模拟错误不能冒充 OS 故障。
 
-必须记录注入点是否真实处于 syscall/接口边界，不能用模拟错误冒充 OS 故障。
+## 11. Snapshot
+SnapshotState=Apply(WAL[1..SnapshotWALSequence])。完整保存 Trading、Account、Asset、Journal/Posting、Balance 科目投影、Reservation/Entry、Idempotency、Control 和游标。覆盖临时文件写失败、文件 fsync、Close、Rename 前后、目录 fsync、Snapshot 与命令并发、多 Snapshot、SaveSnapshot 与 Close、损坏 Snapshot、非法状态、cursor 超尾部、资金/幂等恢复。Rename 后目录 fsync 失败 UNKNOWN。Snapshot+Incremental 与 WAL Full Replay 逐字段比较，并用独立 Ledger/Reservation Reference 复算。
 
-## 14. Snapshot
+## 12. Migration
+Scanner 只读且源字节不变；Header/Payload 不完整、CRC、Frame 非法、序列缺口、解码失败均停止。验证 Offset/Timestamp；V1 Full Replay 与 Snapshot+Incremental 一致；历史 EventSequence 保留；目标 WAL 从 1 包含完整历史前缀；Source→Target WAL 映射完整；CommandSequence 接续；Frame Timestamp 保留；V2 两条恢复路径一致；V1/V2 Legacy 等价；Marker digest/ConfigHash；CURRENT.tmp fsync/rename/root dir fsync；rename 后 fsync 失败 UNKNOWN；V2 首次成功写入后禁止无条件回滚。
 
-覆盖临时文件写入失败、文件 fsync 失败、Close 失败、Rename 前失败、Rename 后目录 fsync 失败、Snapshot 与命令提交并发、多次 Snapshot 并发、SaveSnapshot 与 Close 并发、Snapshot 损坏、领域状态非法、cursor 超 WAL 尾部、幂等索引和资金状态恢复。
+## 13. 并发、Race、子进程
+多 Submit、查询写入、Snapshot 与命令、多 Snapshot、Snapshot 与 Close、WAL Close 与读写、HTTP cancel 与已入队命令、幂等并发。用确定性同步，不依赖 Sleep/随机时序。执行 go test -race ./...。子进程在确定性边界暂停后 SIGKILL，重启比较 Full Replay 与 Snapshot+Incremental；仅证明进程崩溃。固定种子独立 Reference 随机序列并输出最小复现；随机测试不替代确定性测试。
 
-Rename 成功但目录 fsync 失败是持久化不确定，不能假定旧或新 Snapshot 已可靠持久化。
-
-## 15. Migration
-
-- 源只读 Scanner 不截断；
-- v1 Full Replay 与 Snapshot+Incremental 逐字段一致；
-- v1→v2 历史 EventSequence 保留；
-- 目标 WALSequence 从 1 连续且映射完整；
-- CommandSequence 保留；
-- Frame timestamp 保留；
-- v2 Full Replay 与 Snapshot+Incremental 一致；
-- v1/v2 Legacy 语义等价；
-- 目标 WAL 完整前缀；
-- Marker digest/ConfigHash 校验；
-- CURRENT.tmp 写入/fsync/rename/根目录 fsync 故障；
-- CURRENT rename 后 fsync 失败标记 UNKNOWN；
-- v2 首次写入后禁止无条件回滚。
-
-## 16. 并发与 Race
-
-多命令并发 Submit、查询与写入并发、SaveSnapshot 与命令提交、多次 SaveSnapshot、SaveSnapshot 与 Close、WAL Close 与并发读写、HTTP Context cancel 与已入队命令、幂等重复请求并发。使用确定性同步原语，不依赖 Sleep/随机时序证明顺序。执行 go test -race ./...。
-
-## 17. 子进程崩溃与随机模型
-
-子进程在确定性持久化边界暂停，父进程 SIGKILL，重启后比较 WAL Full Replay 与 Snapshot+Incremental Replay。明确这是进程崩溃，不是 OS crash、断电或硬件缓存丢失。
-
-固定种子独立参考模型生成下单、成交、撤单、入账、冻结、重启、Snapshot、幂等重试序列。失败输出种子、命令、事件和最小复现。随机测试不能替代确定性测试。
-
-## 18. 验收命令与结果分类
-
+## 14. 命令与结果分类
 ~~~bash
 go test ./...
 go test -count=1 ./...
 go test -race ./...
 go vet ./...
 ~~~
+另执行 WAL/Snapshot/Migration/Subprocess 专项。
+PASS=实际执行且断言通过；FAIL=执行失败；UNKNOWN=环境/故障模型无法证明（如真实断电/硬件缓存丢失）；NOT COVERED=无测试或验证手段。未执行不得标 PASS；关键交易/账务/恢复/迁移不得 NOT COVERED。
 
-另执行专项 WAL、Snapshot、Migration、Subprocess 测试。
-
-- PASS：实际执行且断言通过；
-- FAIL：执行且断言失败；
-- UNKNOWN：当前环境无法证明，如真实断电/硬件缓存丢失；
-- NOT COVERED：没有测试或验证手段。
-
-不得将未执行测试标记 PASS。Stage 3 最终验收无未解释 FAIL；关键交易、账务、恢复、迁移测试不得 NOT COVERED。真实断电保持 UNKNOWN。
-
-## 19. 分阶段验收
-
-建议顺序：Domain/Schema → Account/Asset/Ledger → Reservation → Funded Order → Settlement → Cancel → Snapshot/Recovery → Migration → Final Verification。每阶段独立计划、授权、实施和验收，不得一次性塞入巨型实现批次。
+## 15. 分阶段门槛
+Domain/Schema → Account/Asset/Ledger → Reservation → Funded Order → Settlement → Cancel → Snapshot/Recovery → Migration → Final Verification。每阶段独立计划、授权、实施、验收；设计审查不自动授予实施权限。
