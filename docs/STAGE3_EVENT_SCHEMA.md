@@ -1,26 +1,38 @@
 # Stage 3：Event Schema 与持久化协议
 
-> Stage 3 设计冻结版本；V1 事实与 V2 协议见第 12 节。
+> Stage 3 设计冻结版本；V1 事实与 V2 协议见“冻结协议总则（Stage 3 V2；规范性条款）”及“Stage 3.1 契约闭合补充（2026-12-18，规范性）”。
+
+## 2026-12-18 方案 A 修订（规范性，优先于本文其他章节）
+
+用户决定 **方案 A：取消旧数据兼容/迁移，保留当前 V1 运行代码**。本节优先于本文所有历史兼容、Legacy 与 Migration 表述：
+
+- 当前 Stage 2 V1 代码（`domain`、`engine`、`wal/codec.go`、Snapshot）保留为现有运行基线；仅要求现有 V1 回归测试继续通过，不再要求 V1 golden fixture、历史字节兼容测试或 V1→V2 数据转换。
+- V2 `CommandType` 白名单只有 10 个在线命令：`PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL`、`CREATE_ACCOUNT`、`CHANGE_ACCOUNT_STATUS`、`CREATE_ASSET`、`CHANGE_ASSET_STATUS`、`SIMULATED_CREDIT`、`PREPARE_FUNDS_MODE`、`ACTIVATE_FUNDS_TRADING`。`MIGRATION_IMPORT` 删除，不再有 MigrationID/Manifest/CURRENT/Marker/只读 Scanner/V1→V2 Migration 目标。
+- 所有 10 个在线命令的 `requestId` 必须非空；`idempotencyKey` 与 `idempotencyResult` 必须成对存在且 `idempotencyKey` 非空。不再有 V1 兼容命令空 `requestId` 或成对缺省的例外。
+- V2 订单事件的 `origin` 唯一允许值为 `FUNDED`；`LEGACY` 从 V2 协议与 DTO 中删除。所有订单事件要求 `accountId>=1`；`OrderRejected` 的 `reservationId=0`，其余订单事件 `reservationId>=1`。
+- V2 `IdempotencyResult.schemaVersion` 固定为 `2`，不再接受迁移历史 `schemaVersion=1`；ORDER 分支 `matchesSummary` 必须为数组（可为 `[]`，不得 `null`）。
+- WAL 写入不允许混用 schema：V1 API 只能写空或纯 V1 WAL；`AppendExpectedV2` 只能写空或纯 V2 WAL；向已有另一版本 WAL 追加返回 `ErrBatchSchemaMismatch`。版本化读路径仍可识别文件中的记录版本用于诊断，但不得据此宣称 V1→V2 迁移或混合追加。
+- 本修订取消此前 D-02/D-03/D-04/D-08/D-09/D-10 中依赖 V1 历史迁移的例外；其余 V2 严格结构、payload 字段、ResultKind、presence 与 WAL 锁内 expected 校验保持不变。
 
 ## 1. 版本与兼容
 区分 WAL Frame FormatVersion、EventBatch SchemaVersion、Event PayloadVersion。Decoder 先读版本再选择 V1/V2 DTO；禁止把 V1 JSON 解到新增字段 V2 Struct 后用零值猜历史语义。未知版本、事件、命令、PayloadVersion、enum、必需字段缺失、非法引用、重复唯一键均拒绝；未知字段默认严格拒绝。
 
-V1 保持 Stage 2 七种订单事件、三种命令、Market 非空及历史编码。V2 增加显式 Scope、资金事件、管理命令和账户版本变更；V1 Legacy Replay 不补造资金事实。
+V1 保持 Stage 2 七种订单事件、三种命令、Market 非空及历史编码（当前 V1 运行基线，方案 A 不要求迁移）。V2 增加显式 Scope、资金事件、管理命令和账户版本变更；V2 不接受 `LEGACY` 订单。
 
 ## 2. V2 Event Envelope
 每事件字段：EventSequence(uint64，非零连续)、SchemaVersion(2)、EventType(封闭 enum)、PayloadVersion(非零)、Scope(GLOBAL|MARKET)、Market、Timestamp、强类型 Payload。GLOBAL 要求 Market 为空；MARKET 要求 Market 非空且存在。不得从 Market 是否为空推断 Scope。V1 Decoder 固定历史 Market 非空语义。混合 Scope Batch 按 EventSequence Apply。
 
 ## 3. EventBatch V2
-逻辑字段：SchemaVersion、CommandType、CommandSequence、CreatedAt、WALSequence（仅 WAL 权威分配）、Events、AccountVersionChanges、Idempotency Metadata、可选 Migration Metadata。幂等元数据包括 ClientID、Scope、Key、RequestHash、完整 PersistedCommandResult、Result SchemaVersion。Batch 内 EventSequence 连续，跨 Batch 接续 StateStore。每个成功状态变更 Batch 都有 CommandSequence；只读查询不占用。
+逻辑字段：SchemaVersion、CommandType、CommandSequence、CreatedAt、WALSequence（仅 WAL 权威分配）、Events、AccountVersionChanges、Idempotency Metadata。幂等元数据包括 ClientID、Scope、Key、RequestHash、完整 PersistedCommandResult、Result SchemaVersion。Batch 内 EventSequence 连续，跨 Batch 接续 StateStore。每个成功状态变更 Batch 都有 CommandSequence；只读查询不占用。方案 A 下不再有 Migration Metadata。
 
-V1 CommandType 三种值和编码不变。V2 封闭命令表至少包括 PLACE_LIMIT、PLACE_MARKET、CANCEL、CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING、MIGRATION_IMPORT；具体数值在实现前固定，禁止与历史值冲突。Migration 初始化 Batch 使用历史最大 CommandSequence+1。
+V1 CommandType 三种值和编码不变。V2 CommandType 使用精确字符串白名单：PLACE_LIMIT、PLACE_MARKET、CANCEL、CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING；不设数字 enum 编号，未知值拒绝。方案 A 下没有 `MIGRATION_IMPORT`。
 
 ## 4. 序列语义
 EventSequence 是领域事件顺序；WALSequence 是 WAL Batch 顺序；CommandSequence 是成功写命令顺序；OrderID、TradeID、JournalID、ReservationID、CreditID 独立；Account.Sequence、Order.Version、Reservation.Version 独立；PlacementSeq 是 FIFO 顺序。禁止混用。
-V1→V2 默认保留历史 EventSequence、CommandSequence、实体 ID 和引用。目标 WALSequence 从 1 独立连续分配，并保留 SourceWALSequence→TargetWALSequence 映射。默认历史 Batch/Event 一对一转换；若拆分/合并，必须逐事件映射并同步更新 Trade.EventSequence 等全部引用，否则禁止迁移。
+方案 A 取消 V1→V2 数据转换：不存在源 WALSequence→目标 WALSequence 映射或历史 Batch 拆分/合并规则。V2 新 WAL 从 Sequence=1 开始，V1 与 V2 各自独立运行，不混写。
 
 ## 5. V2 EventType 清单
-AccountCreated、AccountStatusChanged、AssetCreated、AssetStatusChanged、FundsModePrepared、FundsTradingActivated、SimulatedCreditApplied、JournalPosted、ReservationCreated、ReservationConsumed、ReservationReleased、TradeSettled；并兼容 OrderAccepted、OrderRejected、OrderOpened、TradeExecuted、OrderPartiallyFilled、OrderFilled、OrderCanceled。V1 历史 enum 数值和顺序不可改变。
+AccountCreated、AccountStatusChanged、AssetCreated、AssetStatusChanged、FundsModePrepared、FundsTradingActivated、SimulatedCreditApplied、JournalPosted、ReservationCreated、ReservationConsumed、ReservationReleased、TradeSettled；以及 OrderAccepted、OrderRejected、OrderOpened、TradeExecuted、OrderPartiallyFilled、OrderFilled、OrderCanceled。V1 历史 enum 字符串保留在当前 V1 运行代码。
 
 ## 6. 字段级 Payload 契约
 所有未标为可选的字段均必填；金额为整数最小单位，禁止负数/隐式零值；ID 非零唯一。所有事件均携带 Envelope。引用必须在同 Batch 合法依赖顺序或既有 State 中可解析。
@@ -32,7 +44,7 @@ AccountID>0、AccountType(USER|SYSTEM)、Status=ACTIVE、CreatedAt。Account.Seq
 AccountID、ExpectedStatus、NewStatus、Reason、Actor/Command 来源。第一版仅 ACTIVE↔FROZEN；不允许 CLOSED；Expected 必须等于当前状态，重复转换拒绝。
 
 ### AssetCreated（GLOBAL）
-AssetID（规范化非空）、Scale（范围实施前固定）、Status=ACTIVE、CreatedAt。AssetID 唯一；Scale 不可变。
+AssetID（规范化非空）、Scale（uint8，0–18）、Status=ACTIVE、CreatedAt。AssetID 唯一；Scale 不可变。
 
 ### AssetStatusChanged（GLOBAL）
 AssetID、ExpectedStatus、NewStatus、Reason。状态迁移表封闭；停用后禁止新资金业务，历史仍可 Replay。
@@ -75,7 +87,7 @@ V1 Decoder 只接受历史 Schema/事件/命令/字段和 Market 非空语义。
 Stage 2 的 IdempotencyScope 历史值严格保留：PLACE_LIMIT、PLACE_MARKET、CANCEL。V2 新增封闭 Scope：CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING，分别与同名 CommandType 一一对应。未知 Scope 拒绝；MIGRATION_IMPORT 是离线内部命令，不使用客户端 Idempotency Key/Result。V1 历史 Scope 的字节值和语义不得重命名或重解释。
 Stage 2 IdempotencyResult 字段及类型必须保留：ClientID、Key、Scope、RequestHash([32]byte)、ExecutionStatus、OrderID、OriginalResponseSummary(ResponseSummary{HTTPStatus,Outcome,Message})、MatchesSummary([]MatchSummary{MakerOrderID,Price,Size})、WALSequence、EventSequenceStart、EventSequenceEnd、CommandSequence、CreatedAt、ExpiresAt(*int64)、RetentionPolicy、SchemaVersion。V2 可扩展结果承载 CreditID/管理命令结果，但不得丢弃或重解释上述字段。EventBatch.IdempotencyKey 与 IdempotencyResult 成对存在的历史约束必须保留。ResponseSummary 是结构化响应摘要，不是 HTTP 原始响应字节。过期/清理行为沿用 Stage 2 已验证语义，源码未核实前不新增清理策略。
 ### V2 Order 事件扩展
-V2 的 OrderAccepted、OrderRejected、OrderOpened、OrderPartiallyFilled、OrderFilled、OrderCanceled 必须显式携带 Origin(LEGACY|FUNDED)、AccountID、ReservationID；TradeExecuted 显式携带 Origin。FUNDED：AccountID>0；正常接受并进入执行的订单必须在同 Batch 建立一个 Reservation 和 Funding Journal；生命周期事件重复携带并验证相同 AccountID/ReservationID。FUNDED OrderRejected 的 ReservationID=0，且不得有 Reservation/Journal/Posting/资金事实。LEGACY 历史 V1 事件在兼容视图中 Origin=LEGACY、AccountID=0、ReservationID=0；这些零值只允许 V1 兼容层，V2 不得新建 Legacy。Maker/Taker Origin 必须一致；Legacy Trade 不得 TradeSettled，Funded Trade 必须有完整 Settlement Group。
+V2 的 OrderAccepted、OrderRejected、OrderOpened、OrderPartiallyFilled、OrderFilled、OrderCanceled 必须显式携带 Origin(LEGACY|FUNDED)、AccountID、ReservationID；TradeExecuted 显式携带 Origin。FUNDED：AccountID>0；正常接受并进入执行的订单必须在同 Batch 建立一个 Reservation 和 Funding Journal；生命周期事件重复携带并验证相同 AccountID/ReservationID。FUNDED OrderRejected 的 ReservationID=0，且不得有 Reservation/Journal/Posting/资金事实。LEGACY 历史 V1 事件在兼容视图中 Origin=LEGACY、AccountID=0、ReservationID=0；这些零值只允许 V1 兼容层和 Migration 生成的 V2 LEGACY 历史记录，V2 在线命令不得新建 Legacy。Maker/Taker Origin 必须一致；Legacy Trade 不得 TradeSettled，Funded Trade 必须有完整 Settlement Group。
 ### 金额零值契约
 Posting.Amount、Reservation 初始/消耗/释放 Entry Amount、Trade BaseAmount/QuoteAmount、BuyerConsumedQuote、SellerConsumedBase 必须 >0。TradeSettled.BuyerReleasedQuote 与 SellerBaseReleased 是摘要字段，允许且必须显式编码为 0；BuyerReleasedQuote=0 时不生成 Released Entry。任何零金额 Posting/ReservationEntry/Reservation mutation 事件均拒绝。金额均为定点整数，溢出拒绝。
 ### CREATED Entry 与 Funding Journal
@@ -138,9 +150,9 @@ ReservationCreated 事件派生唯一 CREATED Entry，不另设第二条创建�
 
 Event Envelope.Scope 只允许 GLOBAL/MARKET；IdempotencyResult.Scope 是命令幂等 Scope，二者完全不同，不得复用字段或 enum。
 
-V2 Event Envelope 必须包含 EventSequence、SchemaVersion=2、EventType、PayloadVersion、Scope、Market、Timestamp、Payload。PayloadVersion 第一版固定 1；EventType 为本节第 1/2 节的精确字符串。GLOBAL 要求 Market=""；MARKET 要求 Market 非空且存在。禁止根据 Market 是否为空推断 Scope。V1 Decoder 保持 Market 非空规则。
+V2 Event Envelope 必须包含 EventSequence、SchemaVersion=2、EventType、PayloadVersion、Scope、Market、Timestamp、Payload。PayloadVersion 第一版固定 1；EventType 只允许 §5 精确白名单及本文“Stage 3.1 契约闭合补充”所列 19 种值。GLOBAL 要求 Market=""；MARKET 要求 Market 非空且存在。禁止根据 Market 是否为空推断 Scope。V1 Decoder 保持 Market 非空规则。
 
-V2 EventBatch DTO 字段固定为：schemaVersion、walSequence、commandSequence、commandType、requestId、idempotencyKey、events、createdAt、idempotencyResult、accountVersionChanges。events 元素固定为 {type,data}；type 必须等于 data.EventType。accountVersionChanges 元素固定为 {accountID,expectedSequence,newSequence}，按 accountID 严格升序、不得重复，只包含本 Batch 实际发生账户/资金变化的既有账户。新账户在 AccountCreated 中初始化 Sequence=1，不列入变更数组。严格解码：未知字段、未知 enum、缺必填字段、重复字段、非法零值均拒绝。
+V2 EventBatch DTO 字段固定为：schemaVersion、walSequence、commandSequence、commandType、requestId、idempotencyKey、events、createdAt、idempotencyResult、accountVersionChanges。events 元素固定为 {type,data}；type 必须等于 data.EventType。accountVersionChanges 元素固定为 {accountId,expectedSequence,newSequence}，按 accountId 严格升序、不得重复，只包含本 Batch 实际发生账户/资金变化的既有账户。新账户在 AccountCreated 中初始化 Sequence=1，不列入变更数组。严格解码：未知字段、未知 enum、缺必填字段、重复字段、非法零值均拒绝。
 
 WALSequence 由 Engine 观察当前尾部 expected 后写入 Batch；WAL 必须在自身锁内再次验证 expected=last+1。V1 Append(batch) 不提供此原子接口；V2 必须新增 AppendExpected(expected,batch) 或等价实现。每个成功状态变更 Batch 有 CommandSequence；迁移导入从历史最大 CommandSequence+1 接续。EventSequence、WALSequence、CommandSequence、OrderID、TradeID、JournalID、ReservationID、CreditID、Account.Sequence、OrderVersion、Reservation.Version、PlacementSeq 各自独立。
 
@@ -172,15 +184,17 @@ V2 不接受新建 LEGACY 订单；新订单 Origin=FUNDED，AccountID>0。除 F
 
 | EventType | 必填 Payload 字段（不含 Envelope） |
 |---|---|
-| OrderAccepted | OrderID, ClientOrderID, RequestID, Origin=FUNDED, AccountID, ReservationID, Side, OrderType, Price, OriginalSize, OrderVersion |
-| OrderRejected | OrderID, ClientOrderID, RequestID, Origin=FUNDED, AccountID, ReservationID=0, Side, OrderType, Price, OriginalSize, Reason, OrderVersion |
-| OrderOpened | OrderID, ClientOrderID, Origin=FUNDED, AccountID, ReservationID, Side, Price, RemainingSize, OrderVersion, PlacementSeq |
-| TradeExecuted | TradeID, Origin=FUNDED, TakerOrderID, MakerOrderID, Price, Quantity, TakerSide, MakerSide, ExpectedTakerVersion, ExpectedMakerVersion, CommandSequence, RequestID, TakerClientOrderID, MakerClientOrderID |
-| OrderPartiallyFilled | OrderID, ClientOrderID, Origin=FUNDED, AccountID, ReservationID, TradeID, FillSize, CumulativeFilledSize, RemainingSize, OrderVersion, ExecutedPrice |
-| OrderFilled | OrderID, ClientOrderID, Origin=FUNDED, AccountID, ReservationID, TradeID, FillSize, CumulativeFilledSize, RemainingSize=0, OrderVersion, ExecutedPrice |
-| OrderCanceled | OrderID, ClientOrderID, RequestID, Origin=FUNDED, AccountID, ReservationID, CanceledSize, CumulativeFilledSize, RemainingSize=0, OrderVersion, Reason |
+| OrderAccepted | OrderID, ClientOrderID, RequestID, Origin, AccountID, ReservationID, Side, OrderType, Price, OriginalSize, OrderVersion |
+| OrderRejected | OrderID, ClientOrderID, RequestID, Origin, AccountID, ReservationID=0, Side, OrderType, Price, OriginalSize, Reason, OrderVersion |
+| OrderOpened | OrderID, ClientOrderID, Origin, AccountID, ReservationID, Side, Price, RemainingSize, OrderVersion, PlacementSeq |
+| TradeExecuted | TradeID, Origin, TakerOrderID, MakerOrderID, Price, Quantity, TakerSide, MakerSide, ExpectedTakerVersion, ExpectedMakerVersion, CommandSequence, RequestID, TakerClientOrderID, MakerClientOrderID |
+| OrderPartiallyFilled | OrderID, ClientOrderID, Origin, AccountID, ReservationID, TradeID, FillSize, CumulativeFilledSize, RemainingSize, OrderVersion, ExecutedPrice |
+| OrderFilled | OrderID, ClientOrderID, Origin, AccountID, ReservationID, TradeID, FillSize, CumulativeFilledSize, RemainingSize=0, OrderVersion, ExecutedPrice |
+| OrderCanceled | OrderID, ClientOrderID, RequestID, Origin, AccountID, ReservationID, CanceledSize, CumulativeFilledSize, RemainingSize=0, OrderVersion, Reason |
 
-TradeExecuted 通过 TakerOrderID/MakerOrderID 解析订单并验证账户与 Reservation，不重复携带其 ID。Maker/Taker Origin 必须一致。Funded OrderRejected 已分配 OrderID，但不得有 Reservation、Funding Journal、Posting 或其他资金事实；CommandRejected 不分配 OrderID、不写 WAL、不持久化幂等结果。V1 历史订单仅由 V1 Decoder 恢复为 Legacy 兼容视图；V2 不得以零值推断 Legacy。
+TradeExecuted 通过 TakerOrderID/MakerOrderID 解析订单并验证账户与 Reservation，不重复携带其 ID。Maker/Taker Origin 必须一致。Funded OrderRejected 已分配 OrderID，但不得有 Reservation、Funding Journal、Posting 或其他资金事实；CommandRejected 不分配 OrderID、不写 WAL、不持久化幂等结果。V1 历史订单在 V1 兼容视图中由 V1 Decoder 恢复为 Legacy；Migration 目标 V2 WAL 以显式 `origin=LEGACY` 编码历史订单；V2 不得根据 AccountID/ReservationID 零值推断 Legacy。
+
+> 2026-12-18 Stage 3.1 契约闭合修订：上表 `Origin` 不再限定为 `FUNDED`。V2 在线新订单一律 `FUNDED`；Migration 目标 V2 WAL 中的 V1 历史订单以 `Origin=LEGACY, AccountID=0, ReservationID=0` 编码。Decoder 按结构接受两个值，在线命令/Apply 只允许新建 `FUNDED`；详见本文“Stage 3.1 契约闭合补充（2026-12-18，规范性）”。
 
 ### 8. Settlement 固定关联
 
@@ -226,7 +240,7 @@ Decoder 先解析最外层 SchemaVersion，再按 V1/V2 DTO 解码。V1 使用�
 | Direction | DEBIT、CREDIT |
 | LedgerAccountCode | USER_AVAILABLE、USER_RESERVED、EXCHANGE_CUSTODY、EXTERNAL_CLEARING、FEE_REVENUE |
 | Event Envelope Scope | GLOBAL、MARKET |
-| EventType、CommandType、Idempotency Scope、SourceType、MutationType、Reason、ResultKind | string enum；只允许本附录明确列出的精确值，未知值拒绝 |
+| EventType、CommandType、Idempotency Scope、JournalSourceType、ReservationEntry SourceType、MutationType、ReservationEntry Reason、ResultKind、Side、OrderType、OrderRejectedReason、OrderCanceledReason、Actor | string enum；只允许本附录及 2026-12-18 闭合补充明确列出的精确值，未知值拒绝 |
 
 所有 JSON 整数字段必须使用 UseNumber 或严格整数 Token 解码，禁止经 float64 中转。int64 运算使用 checked arithmetic 或 math/big；中间值溢出、负值、超精度拒绝。JSON 的缺省、null、0 是不同状态，解码必须保留区别。
 
@@ -243,3 +257,132 @@ Decoder 先解析最外层 SchemaVersion，再按 V1/V2 DTO 解码。V1 使用�
 | FUNDS_TRADING_ACTIVATED | ControlVersion:uint64；ConfigHash:[32]byte；FundsModeEnabled=true；FundsTradingEnabled=true |
 
 ResultKind 与 ManagementResult 必须唯一匹配；非适用字段缺省，不得用 0 代替。Asset.Scale 不得超过 18。资金控制 ConfigHash 覆盖规范化 Asset、MarketAssetBinding、Market 精度和系统科目账户配置。
+
+## Stage 3.1 契约闭合补充（2026-12-18，规范性）
+
+本节是 `STAGE3_1_SPEC_CLOSURE_REPORT.md` 所记录差异的规范性闭合，属于 Stage 3 冻结协议的一部分。本文前述表述及后续草案若与本节冲突，以本节为准。
+
+### 15.1 封闭枚举与字段类型
+
+在原有枚举基础上补充以下精确字符串枚举：
+
+| 类型 | 允许值 | 说明 |
+| --- | --- | --- |
+| `Side` | `BID`, `ASK` | 与 Stage 2 `domain.Side` 语义一致 |
+| `OrderType` | `LIMIT`, `MARKET` | 与 Stage 2 `domain.OrderType` 语义一致 |
+| `OrderRejectedReason` | `INSUFFICIENT_LIQUIDITY` | V1/V2 订单级拒绝原因 |
+| `OrderCanceledReason` | `CANCELED` | V1/V2 撤单原因 |
+| `Actor` | `CLIENT`, `SYSTEM`, `MIGRATION` | 管理事件审计来源；具体身份由 Batch/幂等结果/Manifest 关联 |
+
+`ReservationEntry.Reason` 仍为封闭枚举：`ORDER_FUNDING`、`TRADE_SETTLEMENT`、`ORDER_CANCELLATION`、`PRICE_IMPROVEMENT`。管理事件 payload 中的审计 `reason` 是非空字符串，不属于该枚举；`OrderRejected` 与 `OrderCanceled` 分别使用上表的专用枚举。
+
+公共标量规则：
+
+- `uint64`/`int64`/`uint32`/`uint8`/`int32` 必须使用严格整数 Token，禁止小数、指数、经 `float64` 中转和溢出；`int32` 仅用于 `originalResponseSummary.httpStatus`；
+- 所有实体 ID、序列、版本、PlacementSeq、SourceOrdinal 使用下表的 `u64>=1` / `u32>=1`，除非字段规则明确允许 `0`；
+- 所有对象、数组、字符串和布尔值必须按字段矩阵出现；除 `expiresAt` 外不得用 `null` 伪装缺省；
+- 所有 lowerCamelCase key 精确匹配，未知字段和重复 JSON key 一律拒绝；
+- Batch 的 `requestId` 与 §15.4.1 中实际列出 `requestId` 的事件 payload（`OrderAccepted`、`OrderRejected`、`TradeExecuted`、`OrderCanceled`）的 `requestId` 恒必填且类型为 string；`SimulatedCreditApplied` payload 的 `requestId` 必须非空；Stage 3.1 Codec 对 `commandType=MIGRATION_IMPORT` 和 7 个 V2 新增管理命令（`CREATE_ACCOUNT`、`CHANGE_ACCOUNT_STATUS`、`CREATE_ASSET`、`CHANGE_ASSET_STATUS`、`SIMULATED_CREDIT`、`PREPARE_FUNDS_MODE`、`ACTIVATE_FUNDS_TRADING`）拒绝空 `requestId`；对 `commandType=PLACE_LIMIT`/`PLACE_MARKET`/`CANCEL` 只校验 key presence/type，允许空 `requestId`（承载 V1 迁移历史），在线路径由 Stage 3.2+ 校验拒绝空 `requestId` 并强制幂等对存在；
+- `clientOrderId` 为 string，可为空；`clientId` 保留 V1 原值，可为空；`idempotencyKey`/`IdempotencyResult.key` 在出现时必须非空；
+- `AssetID` 为 1–32 字节 ASCII 大写规范形式，仅允许 `A-Z`、`0-9`、`_`、`-`、`.`。
+
+### 15.2 V2 EventBatch 结构闭合
+
+`V2EventBatch` 固定 10 字段和 presence 规则：
+
+- `schemaVersion=2`、`walSequence>=1`、`commandSequence>=1`、`commandType`、`requestId`、`events`（非空数组）、`createdAt`（int64>=0）、`accountVersionChanges`（必须出现，可为空数组）恒必填；
+- `idempotencyKey` 与 `idempotencyResult` 必须同时存在或同时缺省；出现时 `idempotencyKey` 非空且 `idempotencyResult.key == idempotencyKey`；
+- 7 个 V2 新增管理命令（`CREATE_ACCOUNT`、`CHANGE_ACCOUNT_STATUS`、`CREATE_ASSET`、`CHANGE_ASSET_STATUS`、`SIMULATED_CREDIT`、`PREPARE_FUNDS_MODE`、`ACTIVATE_FUNDS_TRADING`）在结构上必须同时存在幂等对（Stage 3.1 只校验结构，业务幂等索引留待 3.2+）；
+- `PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL` 为兼容 V1 历史迁移允许幂等对同时缺省；在线 V2 必须同时存在，由 3.2+ 命令校验执行；
+- `MIGRATION_IMPORT` 的 `idempotencyKey` 与 `idempotencyResult` 必须同时缺省，`requestId` 非空；
+- `accountVersionChanges` 每项固定 `{accountId:u64>=1, expectedSequence:u64>=1, newSequence:u64>=1}`（`accountId` 为唯一规范 JSON key，`accountID` 不接受为别名；Go 结构字段名可保留为 `AccountID`，对应 JSON tag 必须为 `accountId`），按 `accountId` 严格升序且无重复，结构上要求 `newSequence == expectedSequence + 1`（发生 uint64 溢出即拒绝）；
+- 只要幂等结果出现：`idempotencyResult.scope == commandType`、`idempotencyResult.resultKind` 必须等于冻结协议 §2 的映射、`idempotencyResult.walSequence == batch.walSequence`、`idempotencyResult.commandSequence == batch.commandSequence`；新产生的在线 V2 结果 `idempotencyResult.schemaVersion == 2`；迁移历史 V1 Batch 的幂等结果保留源 `schemaVersion=1`，其余字段按本节校验；迁移若通过拆分/合并改变目标 WALSequence，必须同步更新结果 WALSequence/event sequence 引用并保留映射，不得让结果指向旧序号；
+- Stage 3.1 只校验上述结构关系；`accountVersionChanges` 与后续 Apply 的 `AffectedAccounts` 集合精确相等仍由 3.2+ Apply 校验。
+
+### 15.3 V2 IdempotencyResult 结构闭合
+
+V2 使用独立 `V2IdempotencyResult`；V1 DTO 与 V1 JSON 字节保持原样。V2 公共字段为：
+
+`clientId`(string)、`key`(非空 string)、`scope`(Idempotency Scope)、`requestHash`([32]uint8)、`executionStatus`(`SUCCEEDED`|`REJECTED`)、`originalResponseSummary`(`{httpStatus:int32, outcome:非空 string, message:string}`)、`walSequence`(u64>=1)、`eventSequenceStart`(u64>=1)、`eventSequenceEnd`(u64>=1 且 >= start)、`commandSequence`(u64>=1)、`createdAt`(i64>=0)、`expiresAt`(必须出现且为 `null`)、`retentionPolicy`(固定 `permanent`)、`schemaVersion`（新在线 V2 结果为 `2`；迁移历史 V1 结果保留源值 `1`）、`resultKind`。
+
+分支规则：
+
+| `resultKind` | `orderId` | `matchesSummary` | `managementResult` |
+| --- | --- | --- | --- |
+| `ORDER` | 必填，u64>=1 | 必填数组，可为 `[]`，不得 `null` | 必须缺省 |
+| `ACCOUNT_CREATED`、`ACCOUNT_STATUS_CHANGED`、`ASSET_CREATED`、`ASSET_STATUS_CHANGED`、`CREDIT_APPLIED`、`FUNDS_MODE_PREPARED`、`FUNDS_TRADING_ACTIVATED` | 必须缺省 | 必须缺省 | 必填，且字段集合只匹配对应分支 |
+
+`ORDER` 分支的 `matchesSummary` 元素固定为 `{makerOrderId, price, size}`：三字段必填、不得为 `null`、拒绝未知字段；`makerOrderId` 为 `uint64 >0`，`price` 为 `int64`（PriceTicks，>0），`size` 为 `int64`（QtyUnits，>0）。`matchesSummary` 数组允许为空数组 `[]`，不得为 `null`。
+
+`managementResult` 各分支与冻结协议 §11 完全一致，全部 lowerCamelCase：`accountId`/`accountType`、`accountId`/`previousStatus`/`newStatus`、`assetId`/`scale`、`assetId`/`previousStatus`/`newStatus`、`creditId`/`journalId`/`accountId`/`assetId`/`amount`、`controlVersion`/`configHash`/`fundsModeEnabled`/`fundsTradingEnabled`。管理场景领域内存中的 `OrderID=0`、空 `MatchesSummary` 不编码到 JSON。
+
+### 15.4 V2 Event Envelope 与 payload 固定字段
+
+Envelope 固定 key：`eventSequence`(u64>=1)、`schemaVersion=2`、`eventType`、`payloadVersion=1`、`scope`(`GLOBAL`|`MARKET`)、`market`(string；GLOBAL 必须 `""`，MARKET 必须非空)、`timestamp`(i64>=0)、`payload`。
+
+以下类型缩写：`u64>=1`、`u32>=1`、`i64>=0`、`i64>0`、`[32]uint8` 分别表示严格整数/数组规则；`OrderOrigin` 为 `LEGACY|FUNDED`。
+
+#### 15.4.1 订单与成交事件（全部为 MARKET）
+
+| EventType | payload 精确字段（全部必填，除明确标注外） |
+| --- | --- |
+| `OrderAccepted` | `orderId:u64>=1`, `clientOrderId:string`, `requestId:string`, `origin:OrderOrigin`, `accountId:u64`, `reservationId:u64`, `side:Side`, `orderType:OrderType`, `price:int64`, `originalSize:i64>0`, `orderVersion:u64>=1` |
+| `OrderRejected` | `orderId:u64>=1`, `clientOrderId:string`, `requestId:string`, `origin:OrderOrigin`, `accountId:u64`, `reservationId:u64=0`, `side:Side`, `orderType:OrderType`, `price:int64`, `originalSize:i64>0`, `reason:OrderRejectedReason`, `orderVersion:u64>=1` |
+| `OrderOpened` | `orderId:u64>=1`, `clientOrderId:string`, `origin:OrderOrigin`, `accountId:u64`, `reservationId:u64`, `side:Side`, `price:i64>0`, `remainingSize:i64>0`, `orderVersion:u64>=2`, `placementSeq:u64>=1` |
+| `TradeExecuted` | `tradeId:u64>=1`, `origin:OrderOrigin`, `takerOrderId:u64>=1`, `makerOrderId:u64>=1`, `price:i64>0`, `quantity:i64>0`, `takerSide:Side`, `makerSide:Side`, `expectedTakerVersion:u64>=1`, `expectedMakerVersion:u64>=1`, `commandSequence:u64>=1`, `requestId:string`, `takerClientOrderId:string`, `makerClientOrderId:string` |
+| `OrderPartiallyFilled` | `orderId:u64>=1`, `clientOrderId:string`, `origin:OrderOrigin`, `accountId:u64`, `reservationId:u64`, `tradeId:u64>=1`, `fillSize:i64>0`, `cumulativeFilledSize:i64>0`, `remainingSize:i64>0`, `orderVersion:u64>=2`, `executedPrice:i64>0` |
+| `OrderFilled` | 与 `OrderPartiallyFilled` 同字段，但 `remainingSize=0` |
+| `OrderCanceled` | `orderId:u64>=1`, `clientOrderId:string`, `requestId:string`, `origin:OrderOrigin`, `accountId:u64`, `reservationId:u64`, `canceledSize:i64>0`, `cumulativeFilledSize:i64>=0`, `remainingSize=0`, `orderVersion:u64>=2`, `reason:OrderCanceledReason` |
+
+订单字段结构规则：
+
+- `origin=FUNDED` 时 `accountId>=1`；正常 `FUNDED` 订单的 `reservationId>=1`，`OrderRejected` 固定 `reservationId=0`；
+- `origin=LEGACY` 时 `accountId=0` 且 `reservationId=0`；仅用于迁移历史和 V1 兼容视图，在线新订单禁止创建 `LEGACY`；
+- `orderType=LIMIT` 时 `price>0`；`orderType=MARKET` 时 `price=0`；
+- `TradeExecuted` 的 `takerSide` 与 `makerSide` 必须相反，`takerOrderId != makerOrderId`；Maker/Taker 的 Origin 一致性、订单状态与版本由 Apply 校验；
+- `requestId` 的空值兼容规则见 §15.1。
+
+#### 15.4.2 管理与资金事件
+
+| EventType | Scope | payload 精确字段 |
+| --- | --- | --- |
+| `AccountCreated` | GLOBAL | `accountId:u64>=1`, `accountType:USER|SYSTEM`, `status:"ACTIVE"`, `createdAt:i64>=0` |
+| `AccountStatusChanged` | GLOBAL | `accountId:u64>=1`, `expectedStatus:ACTIVE|FROZEN`, `newStatus:ACTIVE|FROZEN`（须不同于 expected）, `reason:非空 string`, `actor:Actor` |
+| `AssetCreated` | GLOBAL | `assetId:AssetID`, `scale:uint8(0..18)`, `status:"ACTIVE"`, `createdAt:i64>=0` |
+| `AssetStatusChanged` | GLOBAL | `assetId:AssetID`, `expectedStatus:ACTIVE|DISABLED`, `newStatus:ACTIVE|DISABLED`（须不同于 expected）, `reason:非空 string` |
+| `FundsModePrepared` | GLOBAL | `controlVersion:u64>=1`, `expectedPreviousFlags:Flags`, `newFlags:Flags`, `configHash:[32]uint8`, `reason:非空 string`, `actor:Actor`；固定 `expectedPreviousFlags={false,false}`, `newFlags={true,false}` |
+| `FundsTradingActivated` | GLOBAL | 同 `FundsModePrepared` 字段；固定 `expectedPreviousFlags={true,false}`, `newFlags={true,true}` |
+| `SimulatedCreditApplied` | GLOBAL | `creditId:u64>=1`, `accountId:u64>=1`, `assetId:AssetID`, `amount:i64>0`, `journalId:u64>=1`, `sourceType:"SIMULATED_CREDIT"`, `sourceId:u64>=1`, `sourceOrdinal:u32=1`, `requestId:非空 string` |
+| `JournalPosted` | GLOBAL 或 MARKET | `journalId:u64>=1`, `sourceType:JournalSourceType`, `sourceId:u64>=1`, `sourceOrdinal:u32>=1`, `assetId:AssetID`, `reservationId:u64>=0`, `postings:[]Posting`（非空） |
+| `ReservationCreated` | MARKET | `reservationId:u64>=1`, `accountId:u64>=1`, `orderId:u64>=1`, `assetId:AssetID`, `initialAmount:i64>0`, `remainingAmount:i64>0`, `consumedAmount=0`, `releasedAmount=0`, `status:"ACTIVE"`, `version=1`, `fundingJournalId:u64>=1`, `sourceOrdinal:u32=1`；结构要求 `remainingAmount == initialAmount` |
+| `ReservationConsumed` | MARKET | `reservationId:u64>=1`, `sourceType:"TRADE_SETTLEMENT"`, `sourceId:u64>=1`, `sourceOrdinal:u32>=1`, `amount:i64>0`, `remainingBefore:i64>0`, `remainingAfter:i64>=0`, `journalId:u64>=1`, `reason:"TRADE_SETTLEMENT"` |
+| `ReservationReleased` | MARKET | `reservationId:u64>=1`, `sourceType:TRADE_SETTLEMENT|ORDER_CANCELLATION`, `sourceId:u64>=1`, `sourceOrdinal:u32>=1`, `amount:i64>0`, `remainingBefore:i64>0`, `remainingAfter:i64>=0`, `journalId:u64>=1`, `reason:ORDER_CANCELLATION|PRICE_IMPROVEMENT`；`sourceType=ORDER_CANCELLATION` 时 reason 必须为 `ORDER_CANCELLATION`，`sourceType=TRADE_SETTLEMENT` 时 reason 必须为 `PRICE_IMPROVEMENT` |
+| `TradeSettled` | MARKET | `tradeId:u64>=1`, `settlementGroupId:u64>=1`, `buyerAccountId:u64>=1`, `sellerAccountId:u64>=1`, `buyerReservationId:u64>=1`, `sellerReservationId:u64>=1`, `baseAssetId:AssetID`, `quoteAssetId:AssetID`, `baseAmount:i64>0`, `quoteAmount:i64>0`, `buyerConsumedQuote:i64>0`, `buyerReleasedQuote:i64>=0`, `sellerConsumedBase:i64>0`, `sellerBaseReleased=0`, `quoteJournalId:u64>=1`, `baseJournalId:u64>=1`；第一版 `settlementGroupId == tradeId` |
+
+嵌套对象固定字段：
+
+- `Flags`：`{fundsModeEnabled:bool, fundsTradingEnabled:bool}`，两个 key 恒必填；
+- `Posting`：`{accountId:u64>=1, ledgerAccountCode:LedgerAccountCode, assetId:AssetID, direction:DEBIT|CREDIT, amount:i64>0}`，全部必填；`postings` 内每个 `assetId` 必须等于 Journal 的 `assetId`；
+- `SimulatedCreditApplied` 为 GLOBAL 且 `sourceId == creditId`、`sourceOrdinal == 1`；`JournalPosted` 的 `sourceType=SIMULATED_CREDIT` 固定 `scope=GLOBAL`、`market=""`、`reservationId=0`，其他 Journal SourceType 固定 `scope=MARKET`、`market` 非空且 `reservationId>=1`；具体 `journalId` 与来源关系由 Apply 校验；
+- `ReservationConsumed`/`ReservationReleased` 的 `remainingAfter == remainingBefore - amount` 由 Apply 按 Integer 运算校验；结构校验拒绝 `remainingAfter > remainingBefore` 或 `amount > remainingBefore`；
+- `ReservationCreated` 的 `fundingJournalId`、`JournalPosted` 的 `postings` 合计平衡以及 Batch 末尾闭合由 Apply 校验。
+
+### 15.5 `requestId` 与 `MIGRATION_IMPORT` 的 Phase 边界
+
+- `V2EventBatch` 的 `requestId` 字段恒出现且类型为 string；语义上，新产生的在线 V2 命令（10 种）以及 `MIGRATION_IMPORT` 必须非空；
+- Stage 3.1 Codec 按 `commandType` 校验结构：对 `MIGRATION_IMPORT` 和 7 个 V2 新增管理命令（`CREATE_ACCOUNT`、`CHANGE_ACCOUNT_STATUS`、`CREATE_ASSET`、`CHANGE_ASSET_STATUS`、`SIMULATED_CREDIT`、`PREPARE_FUNDS_MODE`、`ACTIVATE_FUNDS_TRADING`）拒绝空 `requestId`；对 `PLACE_LIMIT`/`PLACE_MARKET`/`CANCEL` 只校验 key presence/type，并结构性允许空 `requestId` 与幂等对同时缺省，以承载 V1 迁移历史；
+- 迁移历史 V1 Batch 转为 V2 时，若源 V1 `requestId` 为空，则目标 `requestId` 原样为空，不伪造新值；该兼容只适用于保留的 `PLACE_LIMIT`/`PLACE_MARKET`/`CANCEL` 历史 Batch；
+- 在线命令路径（Stage 3.2+）：`PLACE_LIMIT`/`PLACE_MARKET`/`CANCEL` 必须拒绝空 `requestId` 并强制在线幂等对存在；7 个 V2 新增管理命令的空 `requestId` 拒绝与结构幂等对已由 Stage 3.1 Codec 覆盖，在线业务幂等索引校验仍由 3.2+ 执行；
+- `MIGRATION_IMPORT` 的 `requestId` 在 Stage 3.1 Codec 只要求非空；`requestId == Manifest.MigrationID` 与 `MigrationID` 全局唯一性由 Stage 3.6 Migration preflight 校验。
+
+### 15.6 Stage 3.1 与后续 Apply 的边界
+
+Stage 3.1 严格 Decoder/Encoder 负责：JSON 结构、字段 presence、类型/宽度、封闭 enum、重复 key、未知字段、字段级零值/相等规则和 V1/V2 版本隔离。以下不进入 3.1 Codec：
+
+- 跨事件引用完整性、Batch 内 EventSequence 连续性与首值 StateStore 校验、`TradeExecuted.commandSequence == Batch.commandSequence`、ID 唯一性、Orderbook/Order 状态迁移和撮合结果复算（3.1 只校验每个 `eventSequence>=1` 与基础字段结构）；
+- Ledger Debit/Credit 平衡、Balance 投影、Reservation Entry 链、Settlement Group 闭合；
+- `AccountVersionChanges` 与 `AffectedAccounts` 的集合相等；
+- 在线 `Origin=FUNDED` 强制、幂等索引冲突和永久保留查询；
+- Migration Manifest/Marker/CURRENT、只读 Scanner、V2 Snapshot。
+
+上述边界在 3.2～3.6 阶段按各自授权实现并验收；3.1 不得将范围外的 FZ 项标为 PASS。

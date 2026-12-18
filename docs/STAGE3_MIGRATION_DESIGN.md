@@ -1,6 +1,8 @@
 # Stage 3：V1 → V2 Migration 与 Generation 发布设计
 
-> 统一修订候选；Migration 离线执行，源数据只读。
+> Stage 3 设计冻结版本（含 2026-12-18 Stage 3.1 契约闭合补充）；Migration 离线执行，源数据只读。
+
+> **2026-12-18 方案 A 状态**：用户决定取消旧数据兼容与 V1→V2 Migration，保留当前 Stage 2 V1 运行代码。本文件仅作为历史设计归档保留，不再作为 Stage 3.1 实施或验收依据；`MIGRATION_IMPORT`、`LEGACY`、历史 WAL 转换、Migration Marker、只读 Scanner 与 Generation/CURRENT 目标均已取消。
 
 ## 1. 原则与 Generation
 源 Generation 只读；目标完整生成并验证后才能切换 CURRENT；不重新撮合、不伪造历史资金事实、不改变 Legacy 语义。目标 WAL 从 Sequence=1 包含完整转换历史。V2 首次成功持久化写入后禁止无条件回滚。
@@ -24,7 +26,7 @@ data/
 EventSequence、WALSequence、CommandSequence 独立处理。
 - EventSequence：默认保留历史原值、顺序和引用（含 Trade.EventSequence）；初始化事件从历史最大值+1。默认每历史事件一对一，不拆分/合并/重排。若必须变更，建立逐事件 Source→Target 映射并同步所有引用，否则禁止。
 - WALSequence：目标 WAL 从 1 连续分配；持久化每个 SourceWALSequence→TargetWALSequence 映射。完整包含全部转换历史 Batch 和初始化 Batch，不能只写 Snapshot 后增量。
-- CommandSequence：所有成功状态变更 Batch 有序号；历史值原样保留。迁移初始化用专用 MIGRATION_IMPORT CommandType，序号=历史最大值+1；后续系统命令递增。不得复制 WALSequence。历史特殊 Batch 若无该字段，必须依据 V1 实际格式定义映射，禁止补零/猜测。
+- CommandSequence：所有成功状态变更 Batch 有序号；历史值原样保留。迁移初始化用专用 MIGRATION_IMPORT CommandType，序号=历史最大值+1；后续系统命令递增。不得复制 WALSequence。Stage 2 V1 `payloadBatch.commandSequence` 无 `omitempty` 且成功 Batch 恒有值，不允许按“缺失字段”补零或猜测。
 - OrderID、TradeID、PlacementSeq 和引用保持不变；AccountID、AssetID、JournalID、ReservationID、CreditID 各自独立。
 
 ## 5. Legacy 与资金初始化
@@ -48,7 +50,7 @@ Migration 不得凭空创造用户余额、Journal 或 Reservation。可初始�
 SnapshotState 必须等于 Apply(TargetWAL[1..SnapshotWALSequence])；完整保存 Trading、Account、Asset、Ledger Journal/Posting、Balance 科目投影、Reservation/Entry、Idempotency、Control 和游标，不得只保存余额汇总而丢 Posting 历史。
 
 ## 7. Frame Timestamp
-Frame Timestamp、DomainEvent.Timestamp、Batch.CreatedAt 是不同字段。普通 Append 自动生成 Frame 时间，不能用于历史重写。Migration 必须通过内部显式接口传递源 Frame Timestamp；初始化 Batch 使用明确 Timestamp Policy 并写入 Manifest。时间单位实施前核对。
+Frame Timestamp、DomainEvent.Timestamp、Batch.CreatedAt 是不同字段，时间单位固定为 Unix milliseconds。普通 Append 自动生成 Frame 时间，不能用于历史重写。Migration 必须通过内部显式接口传递源 Frame Timestamp；初始化 Batch 使用明确 Timestamp Policy 并写入 Manifest。
 
 ## 8. Marker
 至少包含 MarkerVersion、MigrationID、Source/Target Generation、Source/Target Schema/WAL Format、源/目标 Snapshot/WAL digest、Source/Target LastWALSequence、Event/WAL 映射 digest、CommandSequence policy、ConfigHash、FrameTimestampPolicy、CompletionState、工具版本和时间。Digest 算法、字节范围、编码和排序确定性定义。
@@ -98,3 +100,45 @@ MIGRATION_IMPORT 是内部迁移命令，不携带 ClientID/Scope/Key/Idempotenc
 ## 13. 类型与字节编码保真
 
 迁移转换按 `STAGE3_EVENT_SCHEMA.md` 第 10/11 节的冻结类型执行。V1 RequestHash 是 Go [32]byte，JSON 为 32 个整数数组；不得误转为 Base64/hex。Frame Timestamp 为 Unix milliseconds。AssetID、Amount、Scale、SourceOrdinal 和所有序号的宽度及规范化必须逐字段校验；无法无损表示时迁移失败，不截断、不舍入。
+
+## 14. Stage 3.1 契约闭合补充（2026-12-18，规范性）
+
+本节关闭 `STAGE3_1_SPEC_CLOSURE_REPORT.md` 中与 Migration 和 V2 Codec 交界处的差异，属于 Stage 3 迁移契约的一部分。
+
+### 14.1 历史 Batch 在目标 V2 WAL 中的编码
+
+- 目标 Generation 的 WAL 只写 `schemaVersion=2` 的 V2 记录；历史 Batch 不保留为混杂的 V1 Frame；
+- 每个 V1 历史 Batch 一对一转换为 V2 EventBatch，保留 `EventSequence`、`CommandSequence`、`RequestID`、`CreatedAt`、实体 ID、事件时间、`EventType` 业务语义与源 Frame Timestamp；
+- V1 Event 的 `EventMeta` 不保留在 payload 内：`EventSeq→eventSequence`、`Timestamp→timestamp`、`Market→market` 迁入 V2 Envelope，`SchemaVersion=2`、`Scope=MARKET`、`PayloadVersion=1`；事件专属字段按 V2 lowerCamelCase payload 表转换；
+- 历史 Batch 的 `accountVersionChanges` 固定编码为空数组 `[]`；
+- V1 订单生命周期事件转换为 V2 订单 payload，固定 `origin=LEGACY`、`accountId=0`、`reservationId=0`；`OrderRejected` 的 `reservationId` 仍为 0；
+- V1 `TradeExecuted` 转换为 V2 `TradeExecuted` payload，固定 `origin=LEGACY`；不补造 Account、Reservation、Journal、Posting、Credit 或 `TradeSettled`；
+- V1 的七种订单事件和三种 CommandType 原字符串保持不变；V2 新增枚举不反向改写历史语义。
+
+### 14.2 V1 IdempotencyResult 转换
+
+- V1 Batch 同时没有 `IdempotencyKey` 与 `IdempotencyResult`（V1 JSON 中可能是 `IdempotencyKey=""` 且 `IdempotencyResult=null`）时，目标 V2 Batch 两者同时缺省；V2 Decoder 对历史兼容命令 `PLACE_LIMIT`/`PLACE_MARKET`/`CANCEL` 结构上接受该缺省；在线 V2 命令强制存在；
+- V1 同时存在时，转换为 V2 `IdempotencyResult`，固定 `resultKind=ORDER`，并按 V2 lowerCamelCase 承载全部结果字段；
+- `ClientID`、`Key`、`Scope`、`RequestHash`、`ExecutionStatus`、`OrderID`、`OriginalResponseSummary`、`WALSequence`、`EventSequenceStart`、`EventSequenceEnd`、`CommandSequence`、`CreatedAt`、`ExpiresAt=null`、`RetentionPolicy=permanent` 逐字段保留语义；
+- `MatchesSummary`：V1 存在匹配时逐项保留；V1 `MatchesSummary=nil` 在 V2 中编码为空数组 `[]`（V2 禁止 null）；该项规范化不改变“无匹配”语义；
+- `IdempotencyResult.SchemaVersion` 保留源值 `1`，不因装入 V2 Batch 改写成 2；新产生的 V2 在线命令幂等结果写 `2`。该区别用于保留历史结果 schema 事实，V2 Decoder 按 `resultKind=ORDER` 的 V2 结构校验字段，同时接受历史结果 `schemaVersion=1` 和在线 V2 结果 `schemaVersion=2`；
+- 默认一对一迁移保留历史 `WALSequence`；若后续规则允许拆分/合并并改变目标 `WALSequence`，必须同步更新 `IdempotencyResult.WALSequence` 及其 event sequence 边界引用，源值保存在 Source→Target 映射/Manifest，确保结果指向实际所在 Batch，禁止保留悬空旧序号；
+- `ExpiresAt` 必须显式编码为 null，`RetentionPolicy` 必须为 `permanent`，不得重建 RequestHash 或重算结果。
+
+### 14.3 空 `requestId` 兼容
+
+Stage 2 V1 HTTP/Engine 实际允许 `requestId` 为空字符串。Migration 必须原样保留该值，不得为历史记录伪造非空 `requestId`。目标 V2 Batch 的 `requestId` 字段仍必须出现；`PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL` 的历史迁移 Batch 可以保留空字符串。Stage 3.1 Codec 对 `MIGRATION_IMPORT` 和 7 个 V2 新增管理命令拒绝空 `requestId`；在线 V2 使用 `PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL` 时由 Stage 3.2+ 命令/Apply 拒绝空 `requestId` 并强制幂等对存在。`MIGRATION_IMPORT` 在 Stage 3.1 Codec 只校验非空，与 `Manifest.MigrationID` 相等及 `MigrationID` 全局唯一性由 Stage 3.6 Migration preflight 校验。
+
+同理，V1 允许在线下单/撤单不带 `Idempotency-Key`，因此 `PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL` 的历史迁移 Batch 可以同时缺省 `idempotencyKey`/`idempotencyResult`；Stage 3.1 Codec 对 7 个 V2 新增管理命令结构性要求幂等对且 `idempotencyKey` 非空；在线 V2 使用 `PLACE_LIMIT`、`PLACE_MARKET`、`CANCEL` 时由 Stage 3.2+ 命令/Apply 强制幂等对存在且 `idempotencyKey` 非空。
+
+### 14.4 `MIGRATION_IMPORT` 的 MigrationID 校验阶段
+
+- 迁移初始化 Batch 使用 `commandType=MIGRATION_IMPORT`、`idempotencyKey`/`idempotencyResult` 同时缺省、`requestId` 非空；
+- Stage 3.1 WAL Codec 只校验上述结构，不拥有 Manifest，不能校验 `requestId == MigrationID` 或全局唯一性；
+- Stage 3.6 Migration preflight 必须读取 Manifest 并校验每个 `MIGRATION_IMPORT` Batch 的 `requestId` 精确等于 `Manifest.MigrationID`，且 `MigrationID` 全局唯一；任何不一致终止迁移，不切换 CURRENT。
+
+### 14.5 目标 WAL 的恢复与版本边界
+
+- 目标 Generation 的普通 WAL 读取走 V2 严格 Decoder；旧 V1 accessor 遇到 V2 记录必须返回 `ErrBatchSchemaMismatch`，不得静默跳过；
+- `wal.Open` 对目标 WAL 保留确认 torn-tail 的 Stage 2 截断语义，但完整 CRC/解码/版本错误不截断；
+- Migration 源扫描仍必须使用 Stage 3.6 的独立只读 Scanner，禁止调用会截断的 `wal.Open`。

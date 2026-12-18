@@ -3,6 +3,8 @@
 > 审查对象：Stage 3 五份设计文档。代码基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142。
 > 状态：待独立审查；本报告不是 PASS 验收结论。Stage 3 实施授权：未授予。
 
+> **2026-12-18 方案 A 修订**：用户决定取消旧数据兼容/迁移，保留当前 V1 运行代码。本报告中 `Migration`/`LEGACY`/`MIGRATION_IMPORT` 相关审查项按方案 A 取消；V2 只接受 `FUNDED`，所有在线命令统一要求非空 `requestId` 与幂等对。其余 V2 Schema、Apply 与测试口径保持不变。
+
 ## 1. 范围与证据边界
 审查文件：STAGE3_ARCHITECTURE.md、STAGE3_EVENT_SCHEMA.md、STAGE3_APPLY_DESIGN.md、STAGE3_MIGRATION_DESIGN.md、STAGE3_TEST_PLAN.md。本文审查设计一致性，不表示 Stage 3 代码或测试已完成。Stage 2 源码事实只适用于指定 dev commit；文档设计不能反向描述为现有代码能力。
 
@@ -107,3 +109,18 @@ SIGKILL 仅证明进程崩溃，不证明 OS crash/断电/硬件缓存丢失；�
 ### 9.4 权限边界
 
 设计冻结不授予 Stage 3.1 代码/测试实施、合并 dev、部署或真实资金接入权限。Stage 3.1 必须另行授权。CodeBuddy 不得依据本报告自行开始实现。
+
+## 10. 2026-12-18 Stage 3.1 契约闭合说明（非独立复核）
+
+**[MAINTAINER REVIEW (NOT INDEPENDENT)]** 本文 §1、§7、§8 中“待独立审查 / 阻断项未关闭”等表述是 2026-12-17 修订候选阶段的历史记录；§9 也是设计历史结论，不表示生产实现或测试已通过。
+
+2026-12-18 用户指出 Stage 3.1 仍不能开工，CodeBuddy 已收到并确认停工指令。maintainer 随后完成 `docs/STAGE3_1_SPEC_CLOSURE_REPORT.md`，关闭 D-01～D-10：
+
+- 完整 V2 payload 字段/类型/presence/enum 已写入 `STAGE3_EVENT_SCHEMA.md` §15；
+- V1 历史订单在目标 V2 WAL 中使用 `Origin=LEGACY`，V2 Decoder 结构上接受 `LEGACY|FUNDED`，在线新单仅 `FUNDED`；
+- V1 空 `requestId`、缺省幂等对、历史结果 `SchemaVersion=1` 与 `MatchesSummary=nil` 的迁移转换已固定；
+- `MIGRATION_IMPORT` 的 `requestId == Manifest.MigrationID` 与全局唯一性归 3.6 校验，3.1 只校验非空；
+- 映射改变时同步更新 `IdempotencyResult.WALSequence` 并保留 Source→Target 映射；
+- `IdempotencyResult` 分支矩阵、Reason 枚举、混合 WAL 追加方向和 WAL 截断边界已同步闭合。
+
+本说明不构成 Stage 3.1 实施授权，也不改变 §9.4 权限边界。Stage 3.1 开工、Commit、Push、合并或部署仍需用户另行明确授权；生产代码与测试代码当前均未改动。

@@ -2,6 +2,8 @@
 
 > Stage 3 设计冻结版本；本文是测试规格，不代表测试已经执行。结果分类：PASS / FAIL / UNKNOWN / NOT COVERED。
 
+> **2026-12-18 方案 A 修订**：取消旧数据兼容与 V1→V2 Migration，保留当前 V1 运行代码。`LEGACY` 订单、`MIGRATION_IMPORT`、V1 golden、混合 WAL 与 Migration 专项按方案 A 取消；V2 只接受 `FUNDED`，所有 10 个在线命令统一要求非空 `requestId` 与幂等对。其余账务、Reservation、Settlement 与 Apply 测试要求保持不变。
+
 ## 1. 独立参考模型
 建立独立 Trading Reference（价格优先/FIFO、生命周期、Trade 汇总）、Ledger Reference（从 Journal/Posting 重建每 Account/Asset/科目余额）、Reservation Reference（独立重放 Entry/Version/Status）、Idempotency Reference（ClientID/Scope/Key/Hash/原始结果）。不得复用生产 Planner、撮合、金额 helper、Balance Apply 或 Reservation Apply。比较订单/成交全字段、OrderBook 顺序、Limit.TotalVolume、所有游标和资金投影。
 

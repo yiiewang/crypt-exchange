@@ -2,6 +2,8 @@
 
 > Stage 3 设计冻结版本；不构成 Stage 3.1 实施授权。Stage 2 基线：dev @ 508ab4eac3b0c723109b27c3b2a45711501ed142。
 
+> **2026-12-18 方案 A 修订**：取消旧数据兼容与 V1→V2 Migration，保留当前 V1 运行代码。下文中 `LEGACY` 订单、Legacy/Funded 跨 Origin 规则与 Migration 目标不再作为 Stage 3.1 协议要求：V2 只接受 `FUNDED` 订单（`accountId>=1`）；`LEGACY` 从 V2 协议与 DTO 中删除。其余账务、Reservation、Settlement 与 Apply 设计保持不变。
+
 ## 1. 目标与边界
 在 Stage 2 Single Writer、Event Sourcing、WAL、Snapshot、Replay 和幂等基础上增加内部托管账务域，使账户、资产、余额、Reservation、Journal、订单和成交结算在同一 EventBatch 原子提交。第一版不实现真实链上充值/提现执行、手续费、冲正、部分撤单、账户 CLOSED、多 Reservation/Order、分布式撮合或多节点共识。
 
@@ -94,5 +96,5 @@ Entry 来源唯一键为 (ReservationID,SourceType,SourceID,SourceOrdinal)，避
 - ReservationCreated 唯一派生 CREATED Entry；Funding Journal 和 Reservation 在同 Batch 闭合。
 - Account.Sequence 由 Apply 根据实际受影响账户集合计算，每 Batch 每账户最多增加一次；新账户初始为 1。
 - Stage 2 幂等永久保留语义延续到 Stage 3 第一版；管理命令通过 ResultKind 判别 Union 扩展原 IdempotencyResult。
-- V2 新订单一律 FUNDED；V1 历史订单只按 V1 Decoder 解释为 LEGACY，禁止跨 Origin 撮合。
+- V2 在线新订单一律 FUNDED；V1 历史订单在 V1 兼容视图中由 V1 Decoder 解释为 LEGACY，Migration 目标 V2 WAL 以显式 `Origin=LEGACY, AccountID=0, ReservationID=0` 编码；V2 Decoder 结构接受 `LEGACY|FUNDED`，禁止从零值推断 Origin，禁止跨 Origin 撮合。
 - Candidate Apply → WAL expected 原子校验/Append/fsync → 发布同一 Candidate；结果不确定时 fail-stop。

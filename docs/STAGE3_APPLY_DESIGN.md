@@ -2,6 +2,8 @@
 
 > Stage 3 设计冻结版本；不代表生产实现已完成。
 
+> **2026-12-18 方案 A 修订**：取消旧数据兼容与 V1→V2 Migration，保留当前 V1 运行代码。V2 订单事件只接受 `FUNDED`，`LEGACY` 从 V2 协议与 DTO 删除；`MIGRATION_IMPORT` 删除；所有 10 个在线命令统一要求非空 `requestId` 与幂等对。其余 Candidate Apply、账务、Reservation、Settlement 与 Apply 设计保持不变。
+
 ## 1. 提交协议与 WALSequence 权威
 Engine 是唯一写者。Planner 只生成确定性 Batch，不修改 StateStore。
 1. Engine 观察 WAL.NextSequence，得到 expected；它不是预留凭证。
@@ -84,7 +86,7 @@ Live Commit 与 Replay 使用相同事件 Apply 语义。Replay 不调用 Planne
 
 ## 本轮契约补充（优先于本文前述冲突表述）
 Apply 必须拒绝 SIMULATED_CREDIT ReservationEntry；模拟入账的 Journal.ReservationID 必须为 0，且不得创建 Reservation/Entry。ReservationCreated 只派生一条 CREATED Entry，字段固定为 SourceType=ORDER_FUNDING、SourceID=OrderID、SourceOrdinal=1、MutationType=CREATED、Reason=ORDER_FUNDING、Amount=InitialAmount、Before=0、After=InitialAmount、Version=1、JournalID=FundingJournalID。Entry 来源唯一键按 (ReservationID,SourceType,SourceID,SourceOrdinal) 约束；Journal 来源唯一键单独按 JournalSourceType 约束。
-V2 每个订单生命周期事件必须重复并校验不可变 Origin、AccountID、ReservationID。FUNDED 正常订单 AccountID/ReservationID 非零；FUNDED REJECTED 的 ReservationID 为零且无资金事实；V1 历史 Legacy 仅由 V1 Decoder 恢复，不能从 V2 零值推断。BuyerReleasedQuote=0 是合法 Settlement 摘要值，但不得产生零金额 Entry/Posting。
+V2 每个订单生命周期事件必须重复并校验不可变 Origin、AccountID、ReservationID。FUNDED 正常订单 AccountID/ReservationID 非零；FUNDED REJECTED 的 ReservationID 为零且无资金事实；V1 历史 Legacy 在 V1 兼容视图中由 V1 Decoder 恢复，Migration 目标 V2 WAL 以显式 `Origin=LEGACY` 编码，不能从 AccountID/ReservationID 零值推断。BuyerReleasedQuote=0 是合法 Settlement 摘要值，但不得产生零金额 Entry/Posting。
 V1 幂等 Scope 仅 PLACE_LIMIT/PLACE_MARKET/CANCEL，原样保留；V2 新增 Scope 仅 CREATE_ACCOUNT、CHANGE_ACCOUNT_STATUS、CREATE_ASSET、CHANGE_ASSET_STATUS、SIMULATED_CREDIT、PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING。完整 Stage 2 IdempotencyResult 字段和类型不变；MIGRATION_IMPORT 不进入客户端幂等索引。
 
 ## 12. 冻结后的 Apply 执行规则
