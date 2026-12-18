@@ -29,9 +29,6 @@ func prepareApplyContext(s *StateStore, batch EventBatch) (*applyContext, error)
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil state store", ErrInvalidState)
 	}
-	if batch.SchemaVersion != SchemaVersionV1 {
-		return nil, fmt.Errorf("%w: got %d", ErrInvalidSchema, batch.SchemaVersion)
-	}
 	if len(batch.Events) == 0 {
 		return nil, ErrEmptyBatch
 	}
@@ -125,9 +122,6 @@ func prepareApplyContext(s *StateStore, batch EventBatch) (*applyContext, error)
 		}
 		if meta.EventSeq != next {
 			return nil, fmt.Errorf("%w: event sequence got %d want %d", ErrInvalidSequence, meta.EventSeq, next)
-		}
-		if meta.SchemaVersion != batch.SchemaVersion {
-			return nil, fmt.Errorf("%w: event schema got %d want %d", ErrInvalidSchema, meta.SchemaVersion, batch.SchemaVersion)
 		}
 		if meta.Market == "" {
 			return nil, fmt.Errorf("%w: empty event market", ErrMarketNotFound)
@@ -796,9 +790,6 @@ func validateAndApplyIdempotency(ctx *applyContext, batch EventBatch) error {
 	res := *batch.IdempotencyResult
 	if res.Key == "" || res.Key != batch.IdempotencyKey {
 		return fmt.Errorf("%w: key mismatch", ErrInvalidIdempotency)
-	}
-	if res.SchemaVersion != SchemaVersionV1 {
-		return fmt.Errorf("%w: schema version %d", ErrInvalidIdempotency, res.SchemaVersion)
 	}
 	if !res.Scope.Valid() {
 		return fmt.Errorf("%w: invalid scope %q", ErrInvalidIdempotency, res.Scope)

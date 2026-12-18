@@ -343,21 +343,16 @@ func TestStage236C8SnapshotCorruptionAndTempBoundaries(t *testing.T) {
 				b[4] = SnapshotFormatVersion + 1
 				return b
 			}, ErrSnapshotUnsupportedVersion},
-			{"header_schema_version", func() []byte {
+			{"header_reserved_byte", func() []byte {
 				b := append([]byte(nil), fx.snapBytes...)
-				b[5] = domain.SchemaVersionV1 + 1
+				b[5] = 1
 				return b
-			}, ErrSnapshotUnsupportedSchema},
+			}, ErrSnapshotInvalidLength},
 			{"payload_snapshot_version", func() []byte {
 				return rebuildSnapshotPayloadBytes(t, fx.snapBytes, func(p *snapshotPayload) {
 					p.SnapshotVersion = SnapshotFormatVersion + 1
 				})
 			}, ErrSnapshotUnsupportedVersion},
-			{"payload_schema_version", func() []byte {
-				return rebuildSnapshotPayloadBytes(t, fx.snapBytes, func(p *snapshotPayload) {
-					p.SchemaVersion = domain.SchemaVersionV1 + 1
-				})
-			}, ErrSnapshotUnsupportedSchema},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

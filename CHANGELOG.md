@@ -21,6 +21,7 @@
 - 新增 `main_test.go` 校验 HTTP API 响应格式与错误分支。
 
 ### Changed
+- 完成代码层去版本化收敛：删除 `SchemaVersionV1`、`schemaVersion`、事件/批次/幂等结果/Snapshot/WAL payload 中的版本字段及全部版本校验；删除 V2 DTO、双 Codec、版本分派、V2 写入入口和 `ScanRecords`/`ReadAllRecords`，WAL 收敛为单一 `EventBatch` 读写路径；幂等请求哈希去掉 `v1|` 前缀，Snapshot header 第五字节改为保留零值。
 - Engine 启动恢复改为优先加载 `<walPath>.snapshot` 校验并恢复 StateStore，再仅重放 Snapshot 之后的 WAL 记录；无 Snapshot 时保持全量 WAL Replay；Snapshot 市场规格与 Engine 配置不一致或 Snapshot 序号超过 WAL 最新序号时启动失败。
 - Engine 写路径调整为 WAL 持久化先于 `ApplyBatch` 与状态发布；普通业务拒绝（参数非法、未知市场、撤单不存在、幂等冲突等）不触发 fail-stop 且不写 WAL，WAL 成功后的 `ApplyBatch` 失败按 fail-stop 处理。
 - `main.go` 的启动流程改为先打开并重放 WAL，再注册路由并启动 HTTP 服务；退出时先优雅关闭 HTTP 服务，再关闭 Engine 与 WAL 并返回/记录关闭错误。

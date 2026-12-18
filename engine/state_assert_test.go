@@ -370,9 +370,6 @@ func checkStateGraph(state *domain.StateStore) error {
 		if result.ClientID != key.ClientID || result.Scope != key.Scope || result.Key != key.Key {
 			return stateAssertError("idempotency result key mismatch: map key=%+v result=%+v", key, result)
 		}
-		if result.SchemaVersion != domain.SchemaVersionV1 {
-			return stateAssertError("idempotency key %+v schema version %d", key, result.SchemaVersion)
-		}
 		if !result.Scope.Valid() || !result.ExecutionStatus.Valid() {
 			return stateAssertError("idempotency key %+v invalid scope/status", key)
 		}
@@ -685,9 +682,6 @@ func compareLevels(name string, want, got []*domain.Limit) error {
 }
 
 func compareIdempotencyResult(want, got domain.IdempotencyResult) error {
-	if want.SchemaVersion != got.SchemaVersion {
-		return stateAssertError("SchemaVersion want=%d got=%d", want.SchemaVersion, got.SchemaVersion)
-	}
 	if want.ClientID != got.ClientID {
 		return stateAssertError("ClientID want=%q got=%q", want.ClientID, got.ClientID)
 	}

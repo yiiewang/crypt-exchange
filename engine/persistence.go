@@ -212,9 +212,6 @@ func validateCandidateBatch(state *domain.StateStore, batch domain.EventBatch) e
 	if state == nil {
 		return fmt.Errorf("%w: nil state", ErrInternalState)
 	}
-	if batch.SchemaVersion != domain.SchemaVersionV1 {
-		return fmt.Errorf("%w: invalid batch schema %d", ErrInternalState, batch.SchemaVersion)
-	}
 	if len(batch.Events) == 0 {
 		return fmt.Errorf("%w: empty event batch", ErrInternalState)
 	}
@@ -248,10 +245,6 @@ func validateCandidateBatch(state *domain.StateStore, batch domain.EventBatch) e
 		if raw.GetEventSeq() != expectedEvent {
 			return fmt.Errorf("%w: event %d sequence %d does not follow %d",
 				ErrInternalState, i, raw.GetEventSeq(), expectedEvent-1)
-		}
-		if raw.GetSchemaVersion() != batch.SchemaVersion {
-			return fmt.Errorf("%w: event %d schema %d does not match batch schema %d",
-				ErrInternalState, i, raw.GetSchemaVersion(), batch.SchemaVersion)
 		}
 		if raw.GetMarket() == "" {
 			return fmt.Errorf("%w: event %d missing market", ErrInternalState, i)

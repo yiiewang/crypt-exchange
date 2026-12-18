@@ -3,7 +3,6 @@ package domain
 import "errors"
 
 var (
-	ErrInvalidSchema       = errors.New("invalid schema version")
 	ErrEmptyBatch          = errors.New("empty event batch")
 	ErrInvalidEvent        = errors.New("invalid event")
 	ErrInvalidSequence     = errors.New("invalid sequence")

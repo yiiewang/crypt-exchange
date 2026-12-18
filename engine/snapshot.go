@@ -14,12 +14,12 @@ import (
 	"github.com/cloakscn/crypto-exchange/domain"
 )
 
-// Snapshot file format v1 (all integers big-endian):
+// Snapshot file format (all integers big-endian):
 //
 //	offset  size  field
 //	0       4     magic ("CXSN")
 //	4       1     snapshot format version (1)
-//	5       1     domain schema version (1)
+//	5       1     reserved (must be 0)
 //	6       2     flags (reserved, must be 0)
 //	8       4     payload length (uint32, <= MaxSnapshotPayloadSize)
 //	12      4     crc32 (uint32, IEEE over header bytes [0,12) + payload)
@@ -35,7 +35,6 @@ const (
 var (
 	ErrSnapshotInvalidMagic       = errors.New("snapshot: invalid magic")
 	ErrSnapshotUnsupportedVersion = errors.New("snapshot: unsupported snapshot version")
-	ErrSnapshotUnsupportedSchema  = errors.New("snapshot: unsupported schema version")
 	ErrSnapshotTooLarge           = errors.New("snapshot: file or payload too large")
 	ErrSnapshotInvalidLength      = errors.New("snapshot: invalid file length")
 	ErrSnapshotCRCMismatch        = errors.New("snapshot: crc32 mismatch")
@@ -52,7 +51,6 @@ func SnapshotPathForWAL(walPath string) string {
 
 type snapshotPayload struct {
 	SnapshotVersion            uint8                        `json:"snapshotVersion"`
-	SchemaVersion              uint8                        `json:"schemaVersion"`
 	LastAppliedWALSequence     uint64                       `json:"lastAppliedWALSequence"`
 	LastAppliedCommandSequence uint64                       `json:"lastAppliedCommandSequence"`
 	LastAppliedEventSequence   uint64                       `json:"lastAppliedEventSequence"`
@@ -205,7 +203,6 @@ func encodeSnapshotPayload(state *domain.StateStore) ([]byte, error) {
 
 	p := snapshotPayload{
 		SnapshotVersion:            SnapshotFormatVersion,
-		SchemaVersion:              domain.SchemaVersionV1,
 		LastAppliedWALSequence:     state.LastAppliedWALSequence,
 		LastAppliedCommandSequence: state.LastAppliedCommandSequence,
 		LastAppliedEventSequence:   state.LastAppliedEventSeq,
@@ -371,7 +368,7 @@ func buildSnapshotRecord(payload []byte) ([]byte, error) {
 	record := make([]byte, SnapshotHeaderSize+len(payload))
 	copy(record[0:4], SnapshotMagic)
 	record[4] = SnapshotFormatVersion
-	record[5] = domain.SchemaVersionV1
+	record[5] = 0
 	binary.BigEndian.PutUint16(record[6:8], 0)
 	binary.BigEndian.PutUint32(record[8:12], uint32(len(payload)))
 	copy(record[SnapshotHeaderSize:], payload)
@@ -460,8 +457,8 @@ func loadSnapshot(path string) (*domain.StateStore, error) {
 	if header[4] != SnapshotFormatVersion {
 		return nil, fmt.Errorf("%w: %d", ErrSnapshotUnsupportedVersion, header[4])
 	}
-	if header[5] != domain.SchemaVersionV1 {
-		return nil, fmt.Errorf("%w: %d", ErrSnapshotUnsupportedSchema, header[5])
+	if header[5] != 0 {
+		return nil, fmt.Errorf("%w: reserved byte 0x%02x", ErrSnapshotInvalidLength, header[5])
 	}
 	if flags := binary.BigEndian.Uint16(header[6:8]); flags != 0 {
 		return nil, fmt.Errorf("%w: reserved flags 0x%04x", ErrSnapshotInvalidLength, flags)
@@ -494,9 +491,6 @@ func decodeSnapshotPayload(payload []byte) (*domain.StateStore, error) {
 	}
 	if p.SnapshotVersion != SnapshotFormatVersion {
 		return nil, fmt.Errorf("%w: %d", ErrSnapshotUnsupportedVersion, p.SnapshotVersion)
-	}
-	if p.SchemaVersion != domain.SchemaVersionV1 {
-		return nil, fmt.Errorf("%w: %d", ErrSnapshotUnsupportedSchema, p.SchemaVersion)
 	}
 	if p.MarketSpecs == nil {
 		return nil, fmt.Errorf("%w: missing market specs", ErrSnapshotInvalidPayload)

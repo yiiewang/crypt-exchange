@@ -130,7 +130,6 @@ func validatePartialHeader(prefix []byte) error {
 }
 
 type payloadBatch struct {
-	SchemaVersion     uint8                     `json:"schemaVersion"`
 	WALSequence       uint64                    `json:"walSequence"`
 	CommandSequence   uint64                    `json:"commandSequence"`
 	CommandType       string                    `json:"commandType"`
@@ -159,7 +158,6 @@ func encodePayload(batch domain.EventBatch) ([]byte, error) {
 		events = append(events, ev)
 	}
 	p := payloadBatch{
-		SchemaVersion:     batch.SchemaVersion,
 		WALSequence:       batch.WALSequence,
 		CommandSequence:   batch.CommandSequence,
 		CommandType:       batch.CommandType,
@@ -260,7 +258,6 @@ func decodePayload(payload []byte) (domain.EventBatch, error) {
 		events = append(events, ev)
 	}
 	return domain.EventBatch{
-		SchemaVersion:     p.SchemaVersion,
 		WALSequence:       p.WALSequence,
 		CommandSequence:   p.CommandSequence,
 		CommandType:       p.CommandType,

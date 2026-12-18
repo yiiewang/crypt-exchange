@@ -148,7 +148,7 @@ func orderIDToInt64(id uint64) (int64, error) {
 func hashPlaceRequest(scope domain.IdempotencyScope, market Market, side domain.Side, orderType domain.OrderType,
 	price domain.PriceTicks, qty domain.QtyUnits, clientOrderID string) [32]byte {
 	h := sha256.New()
-	fmt.Fprintf(h, "v1|place|%s|%s|%s|%s|%d|%d|%s",
+	fmt.Fprintf(h, "place|%s|%s|%s|%s|%d|%d|%s",
 		scope, market, side.String(), orderType.String(), int64(price), int64(qty), clientOrderID)
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
@@ -157,7 +157,7 @@ func hashPlaceRequest(scope domain.IdempotencyScope, market Market, side domain.
 
 func hashCancelRequest(scope domain.IdempotencyScope, market Market, orderID uint64) [32]byte {
 	h := sha256.New()
-	fmt.Fprintf(h, "v1|cancel|%s|%s|%d", scope, market, orderID)
+	fmt.Fprintf(h, "cancel|%s|%s|%d", scope, market, orderID)
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out
@@ -165,10 +165,9 @@ func hashCancelRequest(scope domain.IdempotencyScope, market Market, orderID uin
 
 func eventMeta(seq uint64, ts int64, market Market) domain.EventMeta {
 	return domain.EventMeta{
-		EventSeq:      seq,
-		SchemaVersion: domain.SchemaVersionV1,
-		Timestamp:     ts,
-		Market:        string(market),
+		EventSeq:  seq,
+		Timestamp: ts,
+		Market:    string(market),
 	}
 }
 
@@ -202,7 +201,6 @@ func attachIdempotency(batch *domain.EventBatch, key, clientID string, reqHash [
 		CommandSequence:         batch.CommandSequence,
 		CreatedAt:               ts,
 		RetentionPolicy:         "permanent",
-		SchemaVersion:           domain.SchemaVersionV1,
 	}
 }
 
@@ -396,7 +394,6 @@ func (e *Engine) executePlaceOrder(cmd Command, args PlaceOrderArgs) Reply {
 		}
 	}
 	batch := domain.EventBatch{
-		SchemaVersion:   domain.SchemaVersionV1,
 		WALSequence:     walSeq,
 		CommandSequence: cmdSeq,
 		CommandType:     commandType,
@@ -764,7 +761,6 @@ func (e *Engine) executeCancelOrder(cmd Command, args CancelOrderArgs) Reply {
 		},
 	}
 	batch := domain.EventBatch{
-		SchemaVersion:   domain.SchemaVersionV1,
 		WALSequence:     walSeq,
 		CommandSequence: cmdSeq,
 		CommandType:     domain.CommandTypeCancel,

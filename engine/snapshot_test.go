@@ -134,8 +134,7 @@ func TestSnapshotEmptyStateSaveAndLoad(t *testing.T) {
 		t.Fatalf("snapshot size = %d", info.Size())
 	}
 	header, _ := readSnapshotParts(t, snapshotPath)
-	if string(header[0:4]) != SnapshotMagic || header[4] != SnapshotFormatVersion ||
-		header[5] != domain.SchemaVersionV1 {
+	if string(header[0:4]) != SnapshotMagic || header[4] != SnapshotFormatVersion || header[5] != 0 {
 		t.Fatalf("unexpected snapshot header: %x", header)
 	}
 	loaded, err := loadSnapshot(snapshotPath)
@@ -785,10 +784,10 @@ func TestSnapshotFileValidationErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "header_schema_incompatible",
-			want: ErrSnapshotUnsupportedSchema,
+			name: "header_reserved_byte",
+			want: ErrSnapshotInvalidLength,
 			data: func(t *testing.T) []byte {
-				return corrupt(func(b []byte) []byte { b[5] = domain.SchemaVersionV1 + 1; return b })
+				return corrupt(func(b []byte) []byte { b[5] = 1; return b })
 			},
 		},
 		{
@@ -797,15 +796,6 @@ func TestSnapshotFileValidationErrors(t *testing.T) {
 			data: func(t *testing.T) []byte {
 				return rebuildSnapshotPayloadBytes(t, snapBytes, func(p *snapshotPayload) {
 					p.SnapshotVersion = SnapshotFormatVersion + 1
-				})
-			},
-		},
-		{
-			name: "payload_schema_incompatible",
-			want: ErrSnapshotUnsupportedSchema,
-			data: func(t *testing.T) []byte {
-				return rebuildSnapshotPayloadBytes(t, snapBytes, func(p *snapshotPayload) {
-					p.SchemaVersion = domain.SchemaVersionV1 + 1
 				})
 			},
 		},

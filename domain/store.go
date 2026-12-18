@@ -735,8 +735,8 @@ func (s *StateStore) validateInvariants() error {
 		if res.Key == "" || res.ClientID != key.ClientID || res.Scope != key.Scope || res.Key != key.Key {
 			return fmt.Errorf("%w: index key mismatch", ErrInvalidIdempotency)
 		}
-		if res.SchemaVersion != SchemaVersionV1 || !res.Scope.Valid() || !res.ExecutionStatus.Valid() {
-			return fmt.Errorf("%w: invalid schema/scope/status", ErrInvalidIdempotency)
+		if !res.Scope.Valid() || !res.ExecutionStatus.Valid() {
+			return fmt.Errorf("%w: invalid scope/status", ErrInvalidIdempotency)
 		}
 		if res.WALSequence == 0 || res.WALSequence > s.LastAppliedWALSequence ||
 			res.CommandSequence == 0 || res.CommandSequence > s.LastAppliedCommandSequence ||

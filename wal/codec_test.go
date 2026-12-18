@@ -14,16 +14,14 @@ import (
 
 func eventMeta(seq uint64) domain.EventMeta {
 	return domain.EventMeta{
-		EventSeq:      seq,
-		SchemaVersion: domain.SchemaVersionV1,
-		Timestamp:     1700000000000 + int64(seq),
-		Market:        "ETH",
+		EventSeq:  seq,
+		Timestamp: 1700000000000 + int64(seq),
+		Market:    "ETH",
 	}
 }
 
 func simpleBatch(seq uint64) domain.EventBatch {
 	return domain.EventBatch{
-		SchemaVersion:   domain.SchemaVersionV1,
 		WALSequence:     seq,
 		CommandSequence: seq,
 		CommandType:     domain.CommandTypePlaceLimit,
@@ -137,7 +135,6 @@ func fullBatch(walSeq uint64) domain.EventBatch {
 		},
 	}
 	return domain.EventBatch{
-		SchemaVersion:   domain.SchemaVersionV1,
 		WALSequence:     walSeq,
 		CommandSequence: walSeq + 100,
 		CommandType:     domain.CommandTypePlaceMarket,
@@ -168,7 +165,6 @@ func fullBatch(walSeq uint64) domain.EventBatch {
 			CreatedAt:          1700000001234,
 			ExpiresAt:          &expires,
 			RetentionPolicy:    "permanent",
-			SchemaVersion:      domain.SchemaVersionV1,
 		},
 	}
 }

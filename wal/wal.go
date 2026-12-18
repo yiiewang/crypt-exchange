@@ -20,8 +20,6 @@ var (
 	ErrUnusable                 = errors.New("wal: unusable after write or fsync failure")
 	ErrInvalidMagic             = errors.New("wal: invalid magic")
 	ErrUnsupportedVersion       = errors.New("wal: unsupported format version")
-	ErrUnsupportedSchemaVersion = errors.New("wal: unsupported batch schema version")
-	ErrBatchSchemaMismatch      = errors.New("wal: batch schema version does not match API")
 	ErrExpectedSequenceMismatch = errors.New("wal: batch wal sequence does not match expected")
 	ErrInvalidRecordType        = errors.New("wal: invalid record type")
 	ErrInvalidHeader            = errors.New("wal: invalid header")
@@ -50,7 +48,6 @@ type WAL struct {
 	lastSeq        uint64
 	records        int
 	truncatedBytes int64
-	hasV1          bool
 	closed         bool
 	failed         bool
 
@@ -114,7 +111,7 @@ func Open(path string) (*WAL, error) {
 		}
 	}
 
-	res, err := scanFileRecords(file, true, nil)
+	res, err := scanFile(file, true, nil)
 	if err != nil {
 		_ = file.Close()
 		cleanupLock()
@@ -129,7 +126,6 @@ func Open(path string) (*WAL, error) {
 		lastSeq:        res.lastSeq,
 		records:        res.records,
 		truncatedBytes: res.truncatedBytes,
-		hasV1:          res.hasV1,
 		writeFn:        file.Write,
 		syncFn:         file.Sync,
 	}
@@ -142,15 +138,8 @@ func Open(path string) (*WAL, error) {
 func (w *WAL) Append(batch domain.EventBatch) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.appendV1Locked(batch)
-}
-
-func (w *WAL) appendV1Locked(batch domain.EventBatch) error {
 	if err := w.ensureWritable(); err != nil {
 		return err
-	}
-	if w.records > 0 && !w.hasV1 {
-		return fmt.Errorf("%w: V1 append on WAL containing V2 records", ErrBatchSchemaMismatch)
 	}
 	if w.lastSeq == math.MaxUint64 {
 		return fmt.Errorf("%w: sequence exhausted", ErrSequenceOutOfOrder)
@@ -165,26 +154,7 @@ func (w *WAL) appendV1Locked(batch domain.EventBatch) error {
 		}
 		return fmt.Errorf("%w: got %d want %d", ErrSequenceGap, batch.WALSequence, expected)
 	}
-	payload, err := encodePayload(batch)
-	if err != nil {
-		return err
-	}
-	record, err := buildRecord(batch.WALSequence, time.Now().UnixMilli(), payload)
-	if err != nil {
-		return err
-	}
-	if err := w.writeAll(record); err != nil {
-		w.failed = true
-		return fmt.Errorf("%w: %w", ErrWriteFailed, err)
-	}
-	if err := w.syncFn(); err != nil {
-		w.failed = true
-		return fmt.Errorf("%w: %w", ErrSyncFailed, err)
-	}
-	w.lastSeq = batch.WALSequence
-	w.records++
-	w.hasV1 = true
-	return nil
+	return w.appendExpectedLocked(expected, batch)
 }
 
 func (w *WAL) ensureWritable() error {
@@ -210,19 +180,13 @@ func (w *WAL) NextSequence() (uint64, error) {
 	return w.lastSeq + 1, nil
 }
 
-// AppendExpected appends a V1 batch only when expected equals lastSeq+1.
+// AppendExpected appends a batch only when expected equals lastSeq+1.
 func (w *WAL) AppendExpected(expected uint64, batch domain.EventBatch) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.ensureWritable(); err != nil {
 		return 0, err
 	}
-	if batch.SchemaVersion != domain.SchemaVersionV1 {
-		return 0, fmt.Errorf("%w: V1 API got schemaVersion %d", ErrBatchSchemaMismatch, batch.SchemaVersion)
-	}
-	if w.records > 0 && !w.hasV1 {
-		return 0, fmt.Errorf("%w: V1 append on WAL containing V2 records", ErrBatchSchemaMismatch)
-	}
 	if w.lastSeq == math.MaxUint64 {
 		return 0, fmt.Errorf("%w: sequence exhausted", ErrSequenceOutOfOrder)
 	}
@@ -232,61 +196,27 @@ func (w *WAL) AppendExpected(expected uint64, batch domain.EventBatch) (uint64, 
 	if batch.WALSequence != expected {
 		return 0, fmt.Errorf("%w: batch %d expected %d", ErrExpectedSequenceMismatch, batch.WALSequence, expected)
 	}
-	payload, err := encodePayload(batch)
-	if err != nil {
+	if err := w.appendExpectedLocked(expected, batch); err != nil {
 		return 0, err
 	}
-	record, err := buildRecord(batch.WALSequence, time.Now().UnixMilli(), payload)
-	if err != nil {
-		return 0, err
-	}
-	if err := w.writeAndSync(record); err != nil {
-		return 0, err
-	}
-	w.lastSeq = batch.WALSequence
-	w.records++
-	w.hasV1 = true
 	return w.lastSeq, nil
 }
 
-// AppendExpectedV2 appends a strict V2 batch only when expected equals
-// lastSeq+1. Validation or sequence failures leave the WAL unwritten and do
-// not mark it unusable.
-func (w *WAL) AppendExpectedV2(expected uint64, batch V2EventBatch) (uint64, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err := w.ensureWritable(); err != nil {
-		return 0, err
-	}
-	if batch.SchemaVersion != SchemaVersionV2 {
-		return 0, fmt.Errorf("%w: V2 API got schemaVersion %d", ErrBatchSchemaMismatch, batch.SchemaVersion)
-	}
-	if w.hasV1 {
-		return 0, fmt.Errorf("%w: V2 append on WAL containing V1 records", ErrBatchSchemaMismatch)
-	}
-	if w.lastSeq == math.MaxUint64 {
-		return 0, fmt.Errorf("%w: sequence exhausted", ErrSequenceOutOfOrder)
-	}
-	if expected != w.lastSeq+1 {
-		return 0, expectedSequenceError(expected, w.lastSeq)
-	}
-	if batch.WALSequence != expected {
-		return 0, fmt.Errorf("%w: batch %d expected %d", ErrExpectedSequenceMismatch, batch.WALSequence, expected)
-	}
-	payload, err := encodePayloadV2(batch)
+func (w *WAL) appendExpectedLocked(expected uint64, batch domain.EventBatch) error {
+	payload, err := encodePayload(batch)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	record, err := buildRecord(batch.WALSequence, time.Now().UnixMilli(), payload)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if err := w.writeAndSync(record); err != nil {
-		return 0, err
+		return err
 	}
 	w.lastSeq = batch.WALSequence
 	w.records++
-	return w.lastSeq, nil
+	return nil
 }
 
 func (w *WAL) writeAndSync(record []byte) error {
@@ -373,47 +303,15 @@ func (w *WAL) Scan(fn func(domain.EventBatch) error) error {
 	if w.closed {
 		return ErrClosed
 	}
+	if err := w.ensureWritable(); err != nil {
+		return err
+	}
 	visit := fn
 	if visit == nil {
 		visit = func(domain.EventBatch) error { return nil }
 	}
 	_, err := scanFile(w.file, false, visit)
 	return err
-}
-
-// ScanRecords visits every WAL record in file order using the versioned read
-// path. It never truncates the file. Under scheme A WAL files are expected to
-// be pure V1 or pure V2; the versioned read path remains for explicit file
-// inspection.
-func (w *WAL) ScanRecords(fn func(Record) error) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return ErrClosed
-	}
-	if err := w.ensureWritable(); err != nil {
-		return err
-	}
-	visit := fn
-	if visit == nil {
-		visit = func(Record) error { return nil }
-	}
-	_, err := scanFileRecords(w.file, false, visit)
-	return err
-}
-
-// ReadAllRecords returns all records through the versioned read path and never
-// truncates the file.
-func (w *WAL) ReadAllRecords() ([]Record, error) {
-	records := make([]Record, 0)
-	err := w.ScanRecords(func(rec Record) error {
-		records = append(records, rec)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return records, nil
 }
 
 // Close releases the file lock and closes file resources. Close is idempotent.
@@ -471,31 +369,10 @@ type scanResult struct {
 	records        int
 	validEnd       int64
 	truncatedBytes int64
-	hasV1          bool
-}
-
-type recordScanResult struct {
-	scanResult
 }
 
 func scanFile(f *os.File, allowTruncate bool, visit func(domain.EventBatch) error) (scanResult, error) {
-	res, err := scanFileRecords(f, allowTruncate, func(rec Record) error {
-		if rec.V1 == nil {
-			return fmt.Errorf("%w: encountered schemaVersion=%d record in V1 read path", ErrBatchSchemaMismatch, rec.SchemaVersion)
-		}
-		if visit == nil {
-			return nil
-		}
-		return visit(*rec.V1)
-	})
-	if err != nil {
-		return scanResult{}, err
-	}
-	return res.scanResult, nil
-}
-
-func scanFileRecords(f *os.File, allowTruncate bool, visit func(Record) error) (recordScanResult, error) {
-	var res recordScanResult
+	var res scanResult
 	info, err := f.Stat()
 	if err != nil {
 		return res, fmt.Errorf("wal: stat: %w", err)
@@ -546,15 +423,14 @@ func scanFileRecords(f *os.File, allowTruncate bool, visit func(Record) error) (
 			return res, fmt.Errorf("%w: offset %d walSeq %d got 0x%08x want 0x%08x",
 				ErrCRCMismatch, offset, header.WALSequence, gotCRC, header.CRC32)
 		}
-		rec, err := decodeVersionedPayload(payload)
+		batch, err := decodePayload(payload)
 		if err != nil {
 			return res, fmt.Errorf("offset %d walSeq %d: %w", offset, header.WALSequence, err)
 		}
-		if rec.WALSequence != header.WALSequence {
+		if batch.WALSequence != header.WALSequence {
 			return res, fmt.Errorf("%w: offset %d header %d payload %d",
-				ErrSequenceMismatch, offset, header.WALSequence, rec.WALSequence)
+				ErrSequenceMismatch, offset, header.WALSequence, batch.WALSequence)
 		}
-		rec.FrameTimestamp = header.Timestamp
 		if res.lastSeq == math.MaxUint64 {
 			return res, fmt.Errorf("%w: sequence exhausted at offset %d", ErrSequenceOutOfOrder, offset)
 		}
@@ -571,12 +447,9 @@ func scanFileRecords(f *os.File, allowTruncate bool, visit func(Record) error) (
 				ErrSequenceGap, offset, header.WALSequence, expected)
 		}
 		if visit != nil {
-			if err := visit(rec); err != nil {
+			if err := visit(batch); err != nil {
 				return res, err
 			}
-		}
-		if rec.V1 != nil {
-			res.hasV1 = true
 		}
 		res.lastSeq = header.WALSequence
 		res.records++

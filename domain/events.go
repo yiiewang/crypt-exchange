@@ -1,8 +1,5 @@
 package domain
 
-// SchemaVersionV1 is the current domain event and batch schema version.
-const SchemaVersionV1 uint8 = 1
-
 // EventType identifies a persisted domain event.
 type EventType string
 
@@ -30,23 +27,20 @@ const (
 
 // EventMeta is the common event envelope shared by all domain events.
 type EventMeta struct {
-	EventSeq      uint64
-	SchemaVersion uint8
-	Timestamp     int64
-	Market        string
+	EventSeq  uint64
+	Timestamp int64
+	Market    string
 }
 
-func (m EventMeta) GetEventSeq() uint64     { return m.EventSeq }
-func (m EventMeta) GetSchemaVersion() uint8 { return m.SchemaVersion }
-func (m EventMeta) GetTimestamp() int64     { return m.Timestamp }
-func (m EventMeta) GetMarket() string       { return m.Market }
+func (m EventMeta) GetEventSeq() uint64 { return m.EventSeq }
+func (m EventMeta) GetTimestamp() int64 { return m.Timestamp }
+func (m EventMeta) GetMarket() string   { return m.Market }
 
 // DomainEvent is the closed set of persisted domain events. CommandRejected is
 // intentionally NOT a DomainEvent and is never placed in an EventBatch.
 type DomainEvent interface {
 	EventType() EventType
 	GetEventSeq() uint64
-	GetSchemaVersion() uint8
 	GetTimestamp() int64
 	GetMarket() string
 }
@@ -231,13 +225,11 @@ type IdempotencyResult struct {
 	CreatedAt               int64
 	ExpiresAt               *int64
 	RetentionPolicy         string
-	SchemaVersion           uint8
 }
 
 // EventBatch is the atomic unit of ApplyBatch (and future WAL record). One
 // command produces one complete, self-contained ordered batch of events.
 type EventBatch struct {
-	SchemaVersion     uint8
 	WALSequence       uint64
 	CommandSequence   uint64
 	CommandType       string

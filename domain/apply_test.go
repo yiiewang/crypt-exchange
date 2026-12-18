@@ -55,14 +55,12 @@ func prepareBatchFor(store *StateStore, cmdType string, events ...DomainEvent) E
 	for _, raw := range events {
 		seq++
 		setEventMeta(raw, EventMeta{
-			EventSeq:      seq,
-			SchemaVersion: SchemaVersionV1,
-			Timestamp:     int64(1000 + seq),
-			Market:        testMarket,
+			EventSeq:  seq,
+			Timestamp: int64(1000 + seq),
+			Market:    testMarket,
 		})
 	}
 	return EventBatch{
-		SchemaVersion:   SchemaVersionV1,
 		WALSequence:     walSeq,
 		CommandSequence: cmdSeq,
 		CommandType:     cmdType,
@@ -252,7 +250,6 @@ func TestApplyBatchRejectsMalformedBatch(t *testing.T) {
 
 	t.Run("empty_batch", func(t *testing.T) {
 		batch := EventBatch{
-			SchemaVersion:   SchemaVersionV1,
 			WALSequence:     1,
 			CommandSequence: 1,
 			CommandType:     CommandTypePlaceLimit,
@@ -260,16 +257,6 @@ func TestApplyBatchRejectsMalformedBatch(t *testing.T) {
 		}
 		if _, err := env.store.ApplyBatch(batch); !errors.Is(err, ErrEmptyBatch) {
 			t.Fatalf("error = %v, want %v", err, ErrEmptyBatch)
-		}
-	})
-
-	t.Run("schema_mismatch", func(t *testing.T) {
-		batch := env.prepareBatch(CommandTypePlaceLimit,
-			evAccepted(1, SideBid, OrderTypeLimit, 10000, 10),
-		)
-		batch.SchemaVersion = 2
-		if _, err := env.store.ApplyBatch(batch); !errors.Is(err, ErrInvalidSchema) {
-			t.Fatalf("error = %v, want %v", err, ErrInvalidSchema)
 		}
 	})
 
@@ -928,7 +915,6 @@ func TestApplyIdempotencyResultPersistedWithBatch(t *testing.T) {
 		EventSequenceEnd:   batch.Events[len(batch.Events)-1].GetEventSeq(),
 		CreatedAt:          batch.CreatedAt,
 		RetentionPolicy:    "permanent",
-		SchemaVersion:      SchemaVersionV1,
 	}
 	next, err := env.store.ApplyBatch(batch)
 	if err != nil {
@@ -964,7 +950,6 @@ func TestApplyIdempotencyResultPersistedWithBatch(t *testing.T) {
 		EventSequenceEnd:   dupBatch.Events[len(dupBatch.Events)-1].GetEventSeq(),
 		CreatedAt:          dupBatch.CreatedAt,
 		RetentionPolicy:    "permanent",
-		SchemaVersion:      SchemaVersionV1,
 	}
 	dupNext, err := env.store.ApplyBatch(dupBatch)
 	if !errors.Is(err, ErrIdempotencyConflict) {
