@@ -12,7 +12,8 @@
 2. 协议中不再有版本字段、版本分派、旧格式读取、数据迁移、Legacy 订单或离线导入命令。
 3. 所有命令统一要求非空 `requestId` 与成对存在的幂等元数据。
 4. Stage 3.1 不切换在线 `engine/execution.go` 的 `commitBatch`，不实现业务 Apply、资金状态、Snapshot 或迁移子系统。
-5. 实施、Commit、Push、合并、部署均需另行明确授权。
+5. 过渡例外：在线基线 `WAL.Append(domain.EventBatch)`、旧 `encodePayload`/`decodePayload` 与 `scanFile` 在 Stage 3.1 保留，仅因在线 `commitBatch` 不在本阶段范围；Stage 3 新路径只使用单一严格 Codec，旧路径不得新增依赖，后续与在线切换一起移除。
+6. 实施、Commit、Push、合并、部署均需另行明确授权。
 
 ## 2. 权威来源与裁定原则
 
@@ -35,15 +36,16 @@
 ### 3.1 允许范围（实施需另行授权）
 
 - 单一 schema 的 DTO 与封闭枚举；
-- 单一严格 Decoder/Encoder；
+- 单一严格 Decoder/Encoder（仅 Stage 3 新路径；旧在线基线路径见 §3.4 过渡例外）；
 - 字段 presence、重复 key、未知字段、整数宽度与溢出检查；
 - `WAL.NextSequence` 与 `WAL.AppendExpected(expected,batch)` 原子序号检查、写入、fsync 和实际序号返回；
-- 单一 schema 的 WAL 读回入口；
+- 单一 schema 的 WAL 读回入口（`ReadAllRecords`）；
 - 上述能力的专项测试和现有回归测试。
 
 ### 3.2 明确不在 Stage 3.1 范围
 
 - 不切换 `engine/execution.go` 的在线 `commitBatch`；
+- 不删除在线基线过渡路径（见 §3.4）；其移除与在线切换一并留后续阶段；
 - 不实现业务 `ApplyBatch`、`AccountVersionChanges` 的业务集合校验、Settlement Group、Ledger/Reservation/Posting 复算；
 - 不实现 Account / Asset / Balance 业务功能；
 - 不实现 Snapshot 资金状态；
@@ -56,6 +58,20 @@
 `AppendExpected` 与 Candidate Apply 是提交协议的两个部分。Candidate Apply 依赖尚未实现的账务、Reservation 和 Settlement 语义。若 3.1 直接改 `commitBatch`，会让在线写路径提前承担未实现语义。
 
 因此 3.1 只把 `AppendExpected` 作为 WAL 层能力交付；Engine 在线切换留到后续阶段另行授权。
+
+### 3.4 在线基线过渡例外（2026-12-19 用户决策）
+
+Stage 3.1 不切换在线 `commitBatch`，在线 `domain.EventBatch` 缺少严格 schema 所需字段，因此以下旧路径在 3.1 保留为过渡例外：
+
+- `wal/codec.go` 的 `encodePayload` / `decodePayload`；
+- `wal/wal.go` 的 `Append(domain.EventBatch)` 与 `scanFile`；
+- 依赖这些入口的现有 Stage 2 回归测试与在线 Engine 基线。
+
+约束：
+
+- 过渡例外不是 Stage 3 目标 schema 或验收证据，不得新增调用方或扩展其字段；
+- Stage 3 新路径的 `AppendExpected`、`ReadAllRecords` 与严格 Codec 必须保持单一严格 schema；
+- 后续阶段切换在线 `commitBatch` 时一并设计并移除过渡例外。
 
 ## 4. 规范性实施规格
 
@@ -157,8 +173,8 @@ QuoteAmount = floor(PriceTicks * QtyUnits * QuoteScale / (PriceScale * QtyScale)
 | 文件 | Stage 3.1 允许动作（若恢复授权） |
 |---|---|
 | `wal/schema.go` | 单一 schema DTO、事件 Envelope、幂等结果、管理结果、来源变更 DTO 与类型常量 |
-| `wal/codec.go` | 单一严格 Encoder/Decoder；替换历史宽松 Codec 行为 |
-| `wal/wal.go` | `NextSequence`、`AppendExpected`、单一 `Record` 读路径 |
+| `wal/codec.go` | 新增单一严格 Encoder/Decoder；旧在线基线 Codec 按 §3.4 保留为过渡例外 |
+| `wal/wal.go` | `NextSequence`、`AppendExpected`、严格 `Record` 读路径；旧在线 `Append`/`scanFile` 按 §3.4 保留为过渡例外 |
 | `wal/*_test.go` | 新增严格 Codec、字段矩阵、WAL expected 与故障注入专项测试 |
 | 现有 `*_test.go` | 全部保留，不降低断言，仅回归运行 |
 | `engine/*`、`domain/*`、`main.go`、`server.go` | Stage 3.1 不修改，除非另行授权 |
@@ -186,7 +202,8 @@ go vet ./...
 - `accountVersionChanges` 排序、唯一和递增关系；
 - `AppendExpected` 并发竞争、序号错位、部分写、短写、fsync 失败；
 - WAL 写入后按单一 schema 读回；
-- 现有 Stage 2 回归测试不降级。
+- 现有 Stage 2 回归测试不降级；
+- 在线基线过渡例外不纳入 3.1 单一路径验收；其移除由后续在线切换阶段验收。
 
 ### 6.3 FZ 子项拆分
 
@@ -212,6 +229,7 @@ go vet ./...
 |---|---|
 | 字段口径自行发挥 | 以 `STAGE3_EVENT_SCHEMA.md` 为唯一来源 |
 | 历史版本化基础设施被误认为现行目标 | 本文件与 `IMPLEMENTATION_STATUS.md` 明确标记其非目标态 |
+| 旧在线路径与严格路径并存 | 按 §3.4 仅作过渡例外，禁止新增调用方；后续阶段与在线切换一起移除 |
 | `AppendExpected` 提前引入业务语义 | 3.1 不改 `commitBatch` |
 | Codec 与 WAL 状态不一致 | 编码校验失败不写、不推进序号、不改实例状态 |
 | 测试证据过期 | 实施完成后真实执行四条基线命令和专项测试 |
@@ -219,4 +237,4 @@ go vet ./...
 
 ## 8. 结论
 
-本文件定义 Stage 3.1 的单一 schema 实施目标：严格 DTO/Codec 与 WAL 原子写入能力。它不证明代码已实现，不证明测试已通过，不授予实施、Commit、Push、合并或部署权限。最终验收权归用户。
+本文件定义 Stage 3.1 的单一 schema 实施目标：严格 DTO/Codec 与 WAL 原子写入能力；在线基线旧路径按 §3.4 作为过渡例外保留。它不证明代码已实现，不证明测试已通过，不授予实施、Commit、Push、合并或部署权限。最终验收权归用户。

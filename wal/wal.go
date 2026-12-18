@@ -35,6 +35,13 @@ var (
 	ErrSyncFailed               = errors.New("wal: fsync failed")
 )
 
+// Record is a strict single-schema WAL frame fact plus its decoded batch.
+type Record struct {
+	WALSequence    uint64
+	FrameTimestamp int64
+	Batch          EventBatch
+}
+
 // WAL is a single-segment, single-writer write-ahead log file. Access is
 // serialized by an internal mutex and by an exclusive OS file lock for the
 // lifetime of the instance.
@@ -154,7 +161,7 @@ func (w *WAL) Append(batch domain.EventBatch) error {
 		}
 		return fmt.Errorf("%w: got %d want %d", ErrSequenceGap, batch.WALSequence, expected)
 	}
-	return w.appendExpectedLocked(expected, batch)
+	return w.appendDomainExpectedLocked(expected, batch)
 }
 
 func (w *WAL) ensureWritable() error {
@@ -180,8 +187,9 @@ func (w *WAL) NextSequence() (uint64, error) {
 	return w.lastSeq + 1, nil
 }
 
-// AppendExpected appends a batch only when expected equals lastSeq+1.
-func (w *WAL) AppendExpected(expected uint64, batch domain.EventBatch) (uint64, error) {
+// AppendExpected appends a strict single-schema batch only when expected
+// equals lastSeq+1. It returns the actual durable WAL sequence.
+func (w *WAL) AppendExpected(expected uint64, batch EventBatch) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.ensureWritable(); err != nil {
@@ -196,16 +204,39 @@ func (w *WAL) AppendExpected(expected uint64, batch domain.EventBatch) (uint64, 
 	if batch.WALSequence != expected {
 		return 0, fmt.Errorf("%w: batch %d expected %d", ErrExpectedSequenceMismatch, batch.WALSequence, expected)
 	}
-	if err := w.appendExpectedLocked(expected, batch); err != nil {
+	if err := w.appendStrictExpectedLocked(expected, batch); err != nil {
 		return 0, err
 	}
 	return w.lastSeq, nil
 }
 
-func (w *WAL) appendExpectedLocked(expected uint64, batch domain.EventBatch) error {
+func (w *WAL) appendDomainExpectedLocked(expected uint64, batch domain.EventBatch) error {
 	payload, err := encodePayload(batch)
 	if err != nil {
 		return err
+	}
+	record, err := buildRecord(batch.WALSequence, time.Now().UnixMilli(), payload)
+	if err != nil {
+		return err
+	}
+	if err := w.writeAndSync(record); err != nil {
+		return err
+	}
+	w.lastSeq = batch.WALSequence
+	w.records++
+	return nil
+}
+
+func (w *WAL) appendStrictExpectedLocked(expected uint64, batch EventBatch) error {
+	if batch.WALSequence != expected {
+		return fmt.Errorf("%w: batch %d expected %d", ErrExpectedSequenceMismatch, batch.WALSequence, expected)
+	}
+	payload, err := encodeStrictEventBatch(batch)
+	if err != nil {
+		return fmt.Errorf("strict encode: %w", err)
+	}
+	if len(payload) > MaxPayloadLength {
+		return fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, len(payload))
 	}
 	record, err := buildRecord(batch.WALSequence, time.Now().UnixMilli(), payload)
 	if err != nil {
@@ -271,6 +302,25 @@ func (w *WAL) ReadAll() ([]domain.EventBatch, error) {
 		return nil, err
 	}
 	return batches, nil
+}
+
+// ReadAllRecords reads and validates all WAL records with the strict
+// single-schema decoder, returning frame facts and decoded batches.
+func (w *WAL) ReadAllRecords() ([]Record, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return nil, ErrClosed
+	}
+	records := make([]Record, 0)
+	_, err := scanStrictFile(w.file, false, func(record Record) error {
+		records = append(records, record)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 // ReadFrom validates the whole WAL in file order (including continuity from
@@ -448,6 +498,108 @@ func scanFile(f *os.File, allowTruncate bool, visit func(domain.EventBatch) erro
 		}
 		if visit != nil {
 			if err := visit(batch); err != nil {
+				return res, err
+			}
+		}
+		res.lastSeq = header.WALSequence
+		res.records++
+		offset += HeaderSize + int64(header.PayloadLength)
+	}
+	if res.truncatedBytes > 0 {
+		if err := f.Truncate(res.validEnd); err != nil {
+			return res, fmt.Errorf("wal: truncate torn tail: %w", err)
+		}
+		if err := f.Sync(); err != nil {
+			return res, fmt.Errorf("wal: sync after truncating torn tail: %w", err)
+		}
+	} else {
+		res.validEnd = size
+	}
+	return res, nil
+}
+
+func scanStrictFile(f *os.File, allowTruncate bool, visit func(Record) error) (scanResult, error) {
+	var res scanResult
+	info, err := f.Stat()
+	if err != nil {
+		return res, fmt.Errorf("wal: stat: %w", err)
+	}
+	size := info.Size()
+	headerBuf := make([]byte, HeaderSize)
+	var offset int64
+	for offset < size {
+		remaining := size - offset
+		if remaining < HeaderSize {
+			prefixLen := int(remaining)
+			if _, err := f.ReadAt(headerBuf[:prefixLen], offset); err != nil {
+				return res, fmt.Errorf("wal: read partial header at %d: %w", offset, err)
+			}
+			if err := validatePartialHeader(headerBuf[:prefixLen]); err != nil {
+				return res, fmt.Errorf("offset %d: %w", offset, err)
+			}
+			if !allowTruncate {
+				return res, fmt.Errorf("%w: partial header at offset %d (%d bytes)", ErrTruncatedRecord, offset, remaining)
+			}
+			res.validEnd = offset
+			res.truncatedBytes = remaining
+			break
+		}
+		if _, err := f.ReadAt(headerBuf, offset); err != nil {
+			return res, fmt.Errorf("wal: read header at %d: %w", offset, err)
+		}
+		header, err := decodeHeader(headerBuf)
+		if err != nil {
+			return res, fmt.Errorf("offset %d: %w", offset, err)
+		}
+		payloadRemaining := remaining - HeaderSize
+		if int64(header.PayloadLength) > payloadRemaining {
+			if !allowTruncate {
+				return res, fmt.Errorf("%w: payload at offset %d needs %d bytes, have %d",
+					ErrTruncatedRecord, offset, header.PayloadLength, payloadRemaining)
+			}
+			res.validEnd = offset
+			res.truncatedBytes = remaining
+			break
+		}
+		payload := make([]byte, header.PayloadLength)
+		if _, err := f.ReadAt(payload, offset+HeaderSize); err != nil {
+			return res, fmt.Errorf("wal: read payload at %d: %w", offset, err)
+		}
+		gotCRC := recordCRC(headerBuf[:HeaderSize-4], payload)
+		if gotCRC != header.CRC32 {
+			return res, fmt.Errorf("%w: offset %d walSeq %d got 0x%08x want 0x%08x",
+				ErrCRCMismatch, offset, header.WALSequence, gotCRC, header.CRC32)
+		}
+		batch, err := decodeStrictEventBatch(payload)
+		if err != nil {
+			return res, fmt.Errorf("offset %d walSeq %d: %w", offset, header.WALSequence, err)
+		}
+		if batch.WALSequence != header.WALSequence {
+			return res, fmt.Errorf("%w: offset %d header %d payload %d",
+				ErrSequenceMismatch, offset, header.WALSequence, batch.WALSequence)
+		}
+		if res.lastSeq == math.MaxUint64 {
+			return res, fmt.Errorf("%w: sequence exhausted at offset %d", ErrSequenceOutOfOrder, offset)
+		}
+		expected := res.lastSeq + 1
+		if header.WALSequence != expected {
+			if header.WALSequence == res.lastSeq && res.lastSeq != 0 {
+				return res, fmt.Errorf("%w: offset %d seq %d", ErrSequenceDuplicate, offset, header.WALSequence)
+			}
+			if header.WALSequence < expected {
+				return res, fmt.Errorf("%w: offset %d got %d want %d",
+					ErrSequenceOutOfOrder, offset, header.WALSequence, expected)
+			}
+			return res, fmt.Errorf("%w: offset %d got %d want %d",
+				ErrSequenceGap, offset, header.WALSequence, expected)
+		}
+		if visit != nil {
+			record := Record{
+				WALSequence:    header.WALSequence,
+				FrameTimestamp: header.Timestamp,
+				Batch:          batch,
+			}
+			if err := visit(record); err != nil {
 				return res, err
 			}
 		}

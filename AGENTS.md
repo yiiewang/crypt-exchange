@@ -16,7 +16,7 @@
 | 当前仓库根目录 | `/data/workspace/tmp/crypt-exchange` |
 | 当前主开发分支 | `dev` |
 | Stage 3 设计分支 | `stage3-design`，当前检出分支 |
-| 当前开发阶段 | Stage 3 单一 schema 文档目标态已清理；代码未改，现行设计与 HEAD 历史实现存在差异；实施需另行授权 |
+| 当前开发阶段 | Stage 3.1 已按 §3.4 调整范围闭合并由用户最终验收（2026-12-19）；payload DTO 与 `AssetID` 校验已修正；旧在线 Append/旧 Codec 登记为过渡例外；工作区未提交，在线 `commitBatch` 未切换 |
 | 项目性质 | 学习、研究、演示交易基础设施 |
 | 最终目标 | 构建可验证、可恢复、具备工程说服力的 Go 交易系统 |
 
@@ -81,7 +81,7 @@ ApplyBatch
 返回结果
 ```
 
-不要把 Stage 3 目标态中的 `Candidate Apply → AppendExpected → 发布同一 Candidate` 语义错误套用到当前运行基线。当前运行基线仍使用直接 Append 流程；`AppendExpected` 属于待实施目标态。
+不要把 Stage 3 目标态中的 `Candidate Apply → AppendExpected → 发布同一 Candidate` 语义错误套用到当前运行基线。当前运行基线仍使用直接 Append 流程；`AppendExpected` 已作为 WAL 层能力部分实现，但在线 Engine 尚未接入，旧 Append/旧 Codec 路径按用户 2026-12-19 决策登记为规格 §3.4 过渡例外，后续与在线切换一起移除；切换仍属后续阶段。
 
 ## 5. 阶段进度
 
@@ -115,11 +115,11 @@ ApplyBatch
 5. `docs/STAGE3_TEST_PLAN.md`
 6. `docs/STAGE3_FINAL_ARCHITECTURE_REVIEW.md`
 
-现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。设计描述的是目标态，不表示生产代码已实现。实际状态以 `docs/IMPLEMENTATION_STATUS.md` 为准。
+现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1 已按规格 §3.4 调整范围完成并经用户最终验收闭合，payload DTO 与 `AssetID` 校验已修正；旧在线 Append/旧 Codec 为过渡例外；其余 Stage 3 目标仍为设计态；实际状态以 `docs/IMPLEMENTATION_STATUS.md` 为准。
 
 ### 5.3 后续路线建议（历史建议，不代表已授权）
 
-1. Stage 3.1 — Domain / Schema / WAL：单一 schema DTO、严格 Codec、WAL 原子写入能力；实施与验收待授权。
+1. Stage 3.1 — Domain / Schema / WAL：单一 schema DTO、严格 Codec、WAL 原子写入能力；已按 §3.4 调整范围完成并经用户最终验收闭合（payload DTO、`AssetID` 校验已修正；旧在线路径为过渡例外），未 Commit/Push，在线 Engine 接入与过渡例外移除待后续授权。
 2. Stage 3.2 — Account / Asset / Balance：待规划。
 3. Stage 3.3 — Journal / Ledger：待规划。
 4. Stage 3.4 — Reservation：待规划。
@@ -192,9 +192,9 @@ ApplyBatch
 
 ## 10. 当前已知上下文
 
-- 当前分支为 `stage3-design`，HEAD 为 `8f79e36`，比 `origin/stage3-design` 领先 1 个提交；本地 HEAD 含历史版本化协议基础设施与测试。
-- 本轮先按用户确认的口径清理设计文档：六份 Stage 3 文档、Stage 3.1 规格/报告、历史闭合记录和治理文档统一为单一 schema 目标态；随后按用户授权完成代码去版本化收敛，未 Commit、Push、合并或部署。
-- 工作区已删除版本字段、版本校验、V2 基础设施和 WAL 版本分派；HEAD 未变，仍含历史版本化代码。严格测试已通过，但 Stage 3 资金业务尚未实现。
+- 当前分支为 `stage3-design`，HEAD 为 `3171d68`（去版本化收敛），比 `origin/stage3-design` 领先 2 个提交；Stage 3.1 严格 Codec/WAL 规格内实现仍在工作区未提交，已按 §3.4 调整范围由用户最终验收（2026-12-19）闭合。
+- 工作区已有单一 schema DTO、严格 Codec 与 WAL `NextSequence`/`AppendExpected`/`ReadAllRecords`；payload DTO 已接入严格编解码，`AssetID` 规范校验已补齐；旧 Append/旧 Codec 按用户决定登记为规格 §3.4 过渡例外；未修改 `engine/execution.go`，在线写路径仍为直接 Append。
+- 四条 Stage 3.1 基线命令与 `git diff --check` 已实际通过，第 2、3 项有专项测试覆盖；过渡例外按 §3.4 不纳入 3.1 单一路径验收；Stage 3.1 已由用户最终验收闭合；在线 `commitBatch` 切换未做（规格明确排除），Stage 3.2+ 资金业务、Snapshot 资金状态、Migration 仍未完成；未 Commit/Push。
 - `docs/STAGE3_MIGRATION_DESIGN.md`、`docs/STAGE3_1_IMPLEMENTATION_REPORT.md`、`docs/STAGE3_1_SPEC_CLOSURE_REPORT.md` 均为历史归档，不是现行契约或验收证据。
 - `docs/IMPLEMENTATION_STATUS.md` 记录当前代码、测试和工作区真实状态；`docs/ARCHITECTURE_DECISIONS.md` 记录现行决策。
 - `README.md` 仍为早期项目描述，与当前架构不一致；修正需要单独授权。

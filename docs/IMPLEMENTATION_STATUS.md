@@ -1,7 +1,7 @@
 # IMPLEMENTATION_STATUS.md — 阶段实际完成状态
 
 > 文档类型：状态记录。
-> 最后核对：2026-12-18（单一 schema 文档清理后），当前分支 `stage3-design`。
+> 最后核对：2026-12-19（Stage 3.1 按 §3.4 调整范围闭合，用户最终验收通过），当前分支 `stage3-design`。
 > 核心口径：**设计目标态 ≠ 生产代码完成 ≠ 验收通过**。设计、实施、验收结论必须分开。
 > 证据标签：`[已验证]` 本轮 Git / 源码 / 真实命令执行；`[历史记录]` 交接材料、`docs/` 报告与历史 Commit；`[MAINTAINER REVIEW (NOT INDEPENDENT)]` maintainer 自审/差异复核，非独立验收；`[用户最终验收]` 用户保留最终验收权；`[范围外]` 当前阶段未覆盖。
 
@@ -10,21 +10,22 @@
 | 项目 | 当前事实 |
 | --- | --- |
 | 当前分支 | `stage3-design`，跟踪 `origin/stage3-design` |
-| HEAD | `8f79e36dbc17ac366bac63ca838922993e2ca8a4`（`feat: implement Stage 3.1 V2 protocol infrastructure`） |
-| `origin/stage3-design` | `8f9a23e1491206e3a66dcdf75a3ff3bf39d3032f`；本地 HEAD 领先 1 个提交 |
+| HEAD | `3171d68be9b29628788e1b9946b0ac5d78942a93`（`Remove schema versioning from event and WAL paths`） |
+| `origin/stage3-design` | `8f9a23e1491206e3a66dcdf75a3ff3bf39d3032f`；本地 HEAD 领先 2 个提交 |
 | `origin/dev` / 本地 `dev` | `508ab4eac3b0c723109b27c3b2a45711501ed142` |
-| `dev...stage3-design` | `0 7`，即设计分支比 `dev` 多 7 个提交 |
+| `dev...stage3-design` | `0 8`，即设计分支比 `dev` 多 8 个提交 |
 | 远端 | `git@github.com:yiiewang/crypt-exchange.git` |
 | Go module / 工具链 | `github.com/cloakscn/crypto-exchange`；`go.mod` 声明 `go 1.23.3`，历史记录中的本机工具链为 `go1.24.13 linux/amd64` |
-| 本轮工作区 | 修改文档：`AGENTS.md` 与 `docs/` 下 Stage 3 设计/规格/报告/治理文档；随后按用户授权完成代码去版本化收敛：修改生产代码、测试代码并删除 V2 专属文件；未改变 HEAD |
-| Commit / Push | 未授权、未执行 |
+| 本轮工作区 | 去版本化收敛已提交；Stage 3.1 严格 Codec/WAL 规格内实现完成（按 §3.4 调整范围）并经用户最终验收闭合；payload DTO 与 `AssetID` 校验已修正；旧在线路径登记为过渡例外；未提交，工作区含 Stage 3.1 代码 4 个修改文件、2 个新增文件及规格/治理文档更新 |
+| Commit / Push | 去版本化收敛已在本地 Commit；Stage 3.1 严格 Codec 未 Commit；Push 未授权、未执行 |
 
 历史 Commit 定位：
 
 - `508ab4e`：Stage 2 代码基线 / `dev`。
 - `21a5c1c`：历史设计冻结提交。
 - `8f9a23e`：Stage 2 文档整理，`origin/stage3-design` 当前位置。
-- `8f79e36`：本地 `stage3-design` HEAD，包含历史版本化协议基础设施；与现行单一 schema 目标态不一致。
+- `8f79e36`：历史 Stage 3.1 V2 协议基础设施；已被 `3171d68` 取代，不再是现行目标态证据。
+- `3171d68`：本地 `stage3-design` HEAD，完成去版本化收敛；Stage 3.1 严格 Codec/WAL 规格内实现仍在工作区未提交（按 §3.4 调整范围），第 2、3 项已修正，第 1 项旧路径登记为过渡例外。
 
 ## 2. 阶段状态总表
 
@@ -33,14 +34,14 @@
 | Stage 0 ～ Stage 2.3.6-C | 各实施/审查/测试报告标记已完成或通过 | 当前运行基线源码与测试文件存在 | **[历史记录] 已完成；历史 PASS 不改写为本轮重新验收** |
 | Stage 2 文档整理 | `8f9a23e` 完成 | `docs/STAGE2_*.md` 存在 | **[已验证] 历史文档已入库** |
 | Stage 3 六份设计文档 | 历史上曾有设计冻结结论 | 本轮已清理为单一 schema 目标态；`STAGE3_MIGRATION_DESIGN.md` 为历史归档 | **[已验证] 文档目标态已统一；设计结论不等于代码完成** |
-| Stage 3.1 Domain / Schema / WAL | 历史 HEAD 含版本化协议基础设施与测试 | 本轮未改代码；HEAD 与现行设计存在差异 | **[已验证] 现行设计待实施；历史证据不代表现行目标态验收** |
+| Stage 3.1 Domain / Schema / WAL | 历史 HEAD 含版本化协议基础设施与测试 | 去版本化已提交；工作区按调整后范围实现严格 Codec 与 `WAL.NextSequence`/`AppendExpected`/`ReadAllRecords`，payload DTO 接入与 `AssetID` 校验已修正；旧在线 Append/旧 Codec 登记为过渡例外；四条基线命令均通过 | **[用户最终验收] Stage 3.1 已闭合（按 §3.4 调整范围）；未 Commit/Push；完整 Stage 3 FZ 矩阵仍 NOT COVERED** |
 | Stage 3.2 Account / Asset / Balance | 待规划 | 当前 StateStore 无资金状态 | [范围外] 未实施 |
 | Stage 3.3 Journal / Ledger | 待规划 | 无 Journal / Posting / 账务不变量 | [范围外] 未实施 |
 | Stage 3.4 Reservation | 待规划 | 无 Reservation / ReservationEntry | [范围外] 未实施 |
 | Stage 3.5 Funded Order / Settlement | 待规划 | 无完整资金结算语义 | [范围外] 未实施 |
 | Stage 3.6 Recovery / Integration | 待规划 | 无资金状态 Snapshot 与独立参考验证；无迁移目标 | [范围外] 未实施 |
 
-`docs/STAGE3_TEST_PLAN.md` §16 的 FZ-01～FZ-11 验收矩阵均保持 `NOT COVERED`；该表定义实施后验收，不表示 Stage 3 测试已执行。
+`docs/STAGE3_TEST_PLAN.md` §16 的 FZ-01～FZ-11 验收矩阵仍保持 `NOT COVERED`（该表描述完整 Stage 3 目标）；Stage 3.1 按调整后范围只覆盖规格 §6.3 列出的可验收子项，已在 `wal/*_test.go` 补充专项测试；不得把范围外 FZ 子项写成 PASS。2026-12-19 用户最终验收仅覆盖 Stage 3.1 调整后范围，不代表完整 Stage 3 已验收。
 
 ## 3. 设计目标态与代码差异
 
@@ -52,26 +53,29 @@
 - `STAGE3_MIGRATION_DESIGN.md`、`STAGE3_1_IMPLEMENTATION_REPORT.md`、`STAGE3_1_SPEC_CLOSURE_REPORT.md` 为历史归档；
 - 设计不授予实施、Commit、Push、合并或部署权限。
 
-**[已验证] HEAD 历史实现与现行设计差异：**
+**[已验证] 当前实施状态与过渡例外：**
 
-- HEAD 中的历史协议基础设施仍包含版本字段和版本分派；本轮工作区已按用户授权删除这些字段、分派和 V2 专属文件，但尚未 Commit，故 HEAD 本身未改变；
-- 当前在线运行路径仍为 Append 流程，未切换到现行目标态的 `Candidate Apply → AppendExpected → 发布同一 Candidate`；
-- 当前 `domain.StateStore` 不含 Account、Asset、Balance、Journal、Posting、Reservation 等资金状态；
-- 当前 Snapshot 不含完整资金状态；
-- 本轮代码收敛只去掉版本概念并统一 WAL/DTO/测试口径，不实现 Stage 3 资金业务。
+- HEAD `3171d68` 已删除版本字段、版本分派和 V2 专属文件；工作区已按 §3.4 调整范围实现严格 Codec 与 `WAL.NextSequence`/`AppendExpected`/`ReadAllRecords`，尚未 Commit；
+- **过渡例外（已登记）：双 Codec / 双 WAL 路径**。`wal/codec.go` 仍保留旧 `encodePayload`/`decodePayload`，`wal/wal.go` 仍保留 `Append(domain.EventBatch)` 与 `scanFile`；`ReadAllRecords` 严格读回不读取在线 `Append` 写出的旧格式记录。按用户 2026-12-19 决策，旧路径作为在线基线过渡例外写入规格 §3.4，不是 Stage 3 目标 schema，不得新增调用方；后续阶段切换在线 `commitBatch` 时一并设计并移除；
+- **已修正项 2：Payload DTO 已接入编解码**。`EventEnvelope.Payload` 改为封闭的 `EventPayload` 强类型接口；严格 Decoder 按 `eventType` 返回 19 类 payload DTO，严格 Encoder 从 DTO 序列化并用同一严格解码路径回验，不再透传 `json.RawMessage`；
+- **已修正项 3：`AssetID` 规范校验已补齐**。`validAssetID` 统一校验 1–32 字节 ASCII 大写及 `A-Z`、`0-9`、`_`、`-`、`.`，覆盖事件、Posting 与 ManagementResult，并补充正向/拒绝测试；
+- 当前在线运行路径仍保留 `domain.EventBatch` 的 `Append` 流程，未切换到 `Candidate Apply → AppendExpected → 发布同一 Candidate`；规格明确 Stage 3.1 不切换在线 `commitBatch`；
+- 当前 `domain.StateStore` 不含 Account、Asset、Balance、Journal、Posting、Reservation 等资金状态；当前 Snapshot 不含完整资金状态；资金业务、Snapshot 资金状态、Migration 属于后续阶段。
 
-## 4. 历史基线证据 **[历史记录]**
+## 4. 验证证据 **[已验证]**
 
-历史记录曾显示以下命令在当前运行基线上 PASS：
+Stage 3.1 按调整后范围实施后在本轮工作树真实执行以下命令，均 PASS：
 
 ```bash
 go test ./...
 go test -count=1 ./...
 go test -race ./...
+go test -race -count=1 ./...
 go vet ./...
+git diff --check
 ```
 
-该证据只证明当时、该 Commit、该环境、这组命令下的运行基线可用；不证明 OS 崩溃、真实断电或硬件写缓存丢失，也不构成 Stage 3 目标态实施后的验收结论。本轮仅改文档，未重新执行代码测试。
+以上结果证明当前工作树、当前环境的 Go 测试、竞态检查、vet 与 diff 格式检查通过；第 2、3 项已有对应实现和测试覆盖。在线基线过渡例外按规格 §3.4 不纳入 3.1 单一路径验收，其移除留待后续在线切换阶段。该证据不证明 OS 崩溃、真实断电或硬件写缓存丢失；验收结论见用户最终验收记录。历史基线 PASS 仍只属于当时 Commit。
 
 ## 5. 本轮修改范围 **[已验证]**
 
@@ -96,25 +100,37 @@ go vet ./...
 - `domain/events.go`、`domain/apply.go`、`domain/store.go`、`domain/errors.go`：删除 `SchemaVersionV1`、`EventMeta.SchemaVersion`、`GetSchemaVersion()`、批次/幂等结果的版本字段与全部版本校验；
 - `engine/execution.go`、`engine/persistence.go`：删除事件/批次版本赋值与校验，幂等请求哈希去掉 `v1|` 前缀；
 - `engine/snapshot.go`：删除 `schemaVersion` payload 字段、`ErrSnapshotUnsupportedSchema`、header 第五字节的 schema 校验，改为保留零值；
-- `wal/codec.go`、`wal/wal.go`：删除 WAL payload 的 `schemaVersion`，删除 V2 写入、`ScanRecords`/`ReadAllRecords`、版本分派和纯 V1/V2 检查，统一为单一 EventBatch 读写路径；
+- `wal/codec.go`、`wal/wal.go`：删除 WAL payload 的 `schemaVersion`，删除 V2 写入、`ScanRecords`/`ReadAllRecords`、版本分派和纯 V1/V2 检查，去版本化收敛本身不保留 V2 分支；Stage 3.1 严格路径与旧路径并存的问题按 §3.4 登记为过渡例外；
 - 删除 `wal/schema_v2.go`、`wal/codec_v2.go`、`wal/schema_v2_test.go`、`wal/codec_v2_test.go`、`wal/codec_v2_compat_test.go`；
 - `domain/apply_test.go`、`wal/codec_test.go`、`wal/append_expected_test.go`、`engine/snapshot_test.go`、`engine/snapshot_stage236c_matrix_test.go`、`engine/state_assert_test.go`：删除版本字段赋值和版本专属断言，其他断言保留；
 - `go test -count=1 ./...`、`go test -race ./...`、`go vet ./...` 全部通过。
 
-未修改 `README.md` 或 `CHANGELOG.md`；未改变 HEAD；未执行 Commit、Push、合并或部署。
+Stage 3.1 严格 Codec 规格内实现（调整后范围；第 2、3 项已修正；过渡例外已登记；未提交）：
+
+- `wal/schema.go`：新增单一 schema DTO、封闭枚举、19 类 payload DTO 与 `EventPayload` 封闭接口，无 `schemaVersion`、`payloadVersion` 或 `origin`；
+- `wal/codec.go`：新增 Token 级严格对象/字段/整数解析，字段白名单、重复 key 与未知字段拒绝、Result Union 与 19 类 payload 校验；严格 Decoder 返回 19 类 payload DTO，严格 Encoder 从 DTO 序列化并回验；补齐 `validAssetID` 并对事件、Posting、ManagementResult 生效；旧 `encodePayload`/`decodePayload` 按规格 §3.4 保留为在线基线过渡例外；
+- `wal/wal.go`：新增 `Record`、`AppendExpected`、`ReadAllRecords`；`AppendExpected` 在锁内校验 expected/batch 序号、严格编码、写帧 fsync，写失败标记不可用；旧 `Append(domain.EventBatch)` 与 `scanFile` 路径按规格 §3.4 保留为在线基线过渡例外；
+- `wal/schema_test.go`、`wal/codec_test.go`、`wal/append_expected_test.go`：新增/扩展严格 Codec、字段矩阵、Result Union、19 类事件、payload DTO 往返、`AssetID` 正反例、AppendExpected 并发与故障注入测试；
+- 本阶段未修改 `engine/execution.go`、`domain/`、`main.go`、`server.go`、`README.md` 或 `CHANGELOG.md`；未切换在线 `commitBatch`；未 Commit/Push。
+
+去版本化收敛已由 `3171d68` 在本地提交；Stage 3.1 工作树未提交，规格内实施完成（调整后范围）并已于 2026-12-19 经用户最终验收闭合；全程未 Push、合并或部署。
 
 ## 6. 当前阻塞与待决事项
 
 | 项目 | 状态 |
 | --- | --- |
-| 现行设计目标态 | 文档已统一；实现未授权 |
-| HEAD 历史协议基础设施 | HEAD 未变仍含历史版本化代码；工作区已按授权完成代码层去版本化收敛，未 Commit |
-| Stage 3.1 实施状态 | 去版本化代码收敛已完成并通过严格测试；Stage 3.1 完整实施/验收仍需另行授权 |
+| 现行设计目标态 | 文档已统一；Stage 3.1 按 §3.4 调整范围规格内实施完成 |
+| HEAD 历史协议基础设施 | 已由 `3171d68` 去版本化并提交；不再含历史版本分派与 V2 专属文件 |
+| Stage 3.1 实施状态 | 已闭合（按 §3.4 调整范围，2026-12-19 用户最终验收）；第 2、3 项已修正；旧在线 Append/旧 Codec 已登记为过渡例外；未 Commit/Push |
+| 在线基线过渡例外 | 已按规格 §3.4 登记；旧 Append/旧 Codec 保留，禁止新增调用方；后续阶段与在线切换一起移除 |
+| 在线 `commitBatch` 切换 | 未做；规格明确排除，留待后续阶段 |
+| 资金业务 / Snapshot / Migration | 未做；属于后续阶段 |
 | 外部独立审查者 | 无；采用 maintainer 自审（非独立），用户保留最终验收权 |
-| 自动化测试 | 本轮仅改文档，未执行；实施后必须重新真实执行四条基线命令与专项测试 |
+| 自动化测试 | 本轮真实执行四条基线命令与 `git diff --check`，全部 PASS；第 2、3 项已有专项测试覆盖；过渡例外按 §3.4 不纳入 3.1 单一路径验收；FZ 矩阵范围外子项仍 NOT COVERED |
 | `AppendExpected` 是否接入 Engine | 现行规格规定 Stage 3.1 不切换在线 `commitBatch`；后续阶段另行授权 |
 | `README.md` | 仍为早期项目描述，与当前架构不一致；修正需单独授权 |
-| Commit / Push / 合并 / 部署 | 均未授权、均未执行 |
+| 状态文档同步 | 本轮已同步：Stage 3.1 按 §3.4 调整范围闭合，2026-12-19 用户最终验收已记录 |
+| Commit / Push / 合并 / 部署 | 去版本化已在本地 Commit；Stage 3.1 工作区未 Commit；Push、合并、部署未授权、未执行 |
 
 ## 7. Stash 记录（用户决定：保留，不处理）
 
@@ -147,9 +163,15 @@ orderbook/orderbook_test.go | 488 --------------------------------------------
 - **[2026-12-18 用户授权]** 取消 Codex / CodeBuddy 角色分工：由同一 agent（Codex）承担设计与实施，保留 maintainer 自审（非独立）机制与用户最终验收权。
 - **[2026-12-18 用户授权]** 修改生产代码、测试代码、正式设计文档改为默认允许，不再逐次申请授权；Commit、Push、合并、部署仍需明确授权。
 - **[2026-12-18 用户决策]** 选择方案二：把单一 schema 切换并入 Stage 3.1，允许同时改 `domain`、`engine`、Snapshot 与在线 `commitBatch`。
+- **[2026-12-19 状态修正]** 撤回“Stage 3.1 规格内实施完成”错误结论；当时 Stage 3.1 尚未闭合，记录三项缺口与边界：基线测试通过、在线 `commitBatch` 未切换、资金业务/Snapshot/Migration 未做、未 Commit/Push；状态文档已按此同步（该时点结论，后由同日用户决策方案 2 调整）。
+- **[2026-12-19 修正记录]** 第 2 项 payload DTO 接入严格编解码、第 3 项 `AssetID` 规范校验已实现并通过全量测试/race/vet/diff check；按用户决定第 1 项双 Codec/WAL 路径遗留后续阶段；当时 Stage 3.1 仍未闭合；未 Commit/Push（该时点结论，后由同日用户决策方案 2 调整）。
+- **[2026-12-19 用户决策]** 选择方案 2：将旧在线 Append/旧 Codec 正式登记为 Stage 3.1 过渡例外并写入规格 §3.4；Stage 3.1 按调整后范围规格内实施完成，过渡例外移除留待后续在线切换阶段。
+- **[2026-12-19 用户最终验收]** Stage 3.1 按 §3.4 调整范围经用户最终验收通过并闭合；该验收仅覆盖 Stage 3.1 调整后范围，不覆盖完整 Stage 3 后续范围；未 Commit/Push。
 
 ## 9. 当前结论
 
-**[已验证]** 本轮先完成文档层清理：Stage 3 目标态已统一为单一 schema；历史版本化协议、迁移、Legacy、离线导入与相关报告均已转为历史归档或删除现行效力。随后按用户授权完成代码层去版本化收敛：删除版本字段、版本校验、V2 基础设施和版本分派，WAL 统一为单一路径；严格测试通过。HEAD 未改变，未 Commit/Push。
+**[已验证]** 文档目标态已统一；`3171d68` 已提交去版本化收敛。Stage 3.1 按调整后范围规格内实施完成：严格 Codec 与 `WAL.NextSequence`/`AppendExpected`/`ReadAllRecords` 已有；第 2 项 payload DTO 已接入严格编解码，第 3 项 `AssetID` 规范校验已补齐并通过正向/拒绝测试；第 1 项旧在线 Append/旧 Codec 已按规格 §3.4 正式登记为过渡例外，不在 3.1 单一路径验收范围内，留待后续在线切换阶段移除。四条基线命令与 `git diff --check` 通过。Stage 3.1 未 Commit/Push，在线 `commitBatch` 未切换，资金业务/Snapshot/Migration 未做。
 
-**[MAINTAINER REVIEW (NOT INDEPENDENT)]** 现行设计目标态与 HEAD 代码仍存在差异；历史协议基础设施不能作为现行目标态已实现或已验收的证据。最终验收权归用户，Commit/Push/合并/部署均未授权。
+**[用户最终验收]** 2026-12-19 用户确认 Stage 3.1 按 §3.4 调整范围最终验收通过并闭合；该验收不覆盖完整 Stage 3 后续范围（FZ 全量矩阵仍 NOT COVERED、在线 `commitBatch` 未切换、资金业务/Snapshot/Migration 未做）。
+
+**[MAINTAINER REVIEW (NOT INDEPENDENT)]** 此前“规格内实施完成”的错误结论已撤回；当前结论按用户 2026-12-19 方案 2 的范围调整及最终验收成立，Stage 3.1 已闭合（调整后范围）。Push、合并、部署均未授权。
