@@ -34,6 +34,11 @@ type StateStore struct {
 	Reservations            map[uint64]Reservation
 	ReservationEntries      map[ReservationEntryKey]ReservationEntry
 	ReservationEntrySources map[ReservationEntrySourceKey]ReservationEntryKey
+	Markets                 map[string]MarketBinding
+	Orders                  map[uint64]Order
+	Trades                  map[uint64]Trade
+	Orderbooks              map[string]*Orderbook
+	LastPlacementSeq        uint64
 	Control                 SystemControl
 }
 
@@ -81,6 +86,10 @@ func NewStateStore() *StateStore {
 		Reservations:            make(map[uint64]Reservation),
 		ReservationEntries:      make(map[ReservationEntryKey]ReservationEntry),
 		ReservationEntrySources: make(map[ReservationEntrySourceKey]ReservationEntryKey),
+		Markets:                 make(map[string]MarketBinding),
+		Orders:                  make(map[uint64]Order),
+		Trades:                  make(map[uint64]Trade),
+		Orderbooks:              make(map[string]*Orderbook),
 	}
 }
 
@@ -99,6 +108,11 @@ func (s *StateStore) Clone() *StateStore {
 		Reservations:            make(map[uint64]Reservation, len(s.Reservations)),
 		ReservationEntries:      make(map[ReservationEntryKey]ReservationEntry, len(s.ReservationEntries)),
 		ReservationEntrySources: make(map[ReservationEntrySourceKey]ReservationEntryKey, len(s.ReservationEntrySources)),
+		Markets:                 make(map[string]MarketBinding, len(s.Markets)),
+		Orders:                  make(map[uint64]Order, len(s.Orders)),
+		Trades:                  make(map[uint64]Trade, len(s.Trades)),
+		Orderbooks:              make(map[string]*Orderbook, len(s.Orderbooks)),
+		LastPlacementSeq:        s.LastPlacementSeq,
 		Control:                 s.Control,
 	}
 	for id, account := range s.Accounts {
@@ -133,6 +147,34 @@ func (s *StateStore) Clone() *StateStore {
 	for key, entryKey := range s.ReservationEntrySources {
 		out.ReservationEntrySources[key] = entryKey
 	}
+	for market, binding := range s.Markets {
+		out.Markets[market] = binding
+	}
+	for id, order := range s.Orders {
+		out.Orders[id] = order
+	}
+	for id, trade := range s.Trades {
+		copied := trade
+		if trade.Settlement != nil {
+			settlement := *trade.Settlement
+			copied.Settlement = &settlement
+		}
+		out.Trades[id] = copied
+	}
+	for market, book := range s.Orderbooks {
+		if book == nil {
+			out.Orderbooks[market] = nil
+			continue
+		}
+		copied := &Orderbook{Market: book.Market, Bids: make([]PriceLevel, len(book.Bids)), Asks: make([]PriceLevel, len(book.Asks))}
+		for i, level := range book.Bids {
+			copied.Bids[i] = PriceLevel{Price: level.Price, TotalVolume: level.TotalVolume, OrderIDs: append([]uint64(nil), level.OrderIDs...)}
+		}
+		for i, level := range book.Asks {
+			copied.Asks[i] = PriceLevel{Price: level.Price, TotalVolume: level.TotalVolume, OrderIDs: append([]uint64(nil), level.OrderIDs...)}
+		}
+		out.Orderbooks[market] = copied
+	}
 	return out
 }
 
@@ -144,7 +186,8 @@ func (s *StateStore) validateInvariants() error {
 		s.SystemBalances == nil || s.Journals == nil ||
 		s.JournalSources == nil || s.Credits == nil ||
 		s.Reservations == nil || s.ReservationEntries == nil ||
-		s.ReservationEntrySources == nil {
+		s.ReservationEntrySources == nil || s.Markets == nil ||
+		s.Orders == nil || s.Trades == nil || s.Orderbooks == nil {
 		return fmt.Errorf("%w: nil state map", ErrInvalidState)
 	}
 	for id, account := range s.Accounts {
@@ -299,6 +342,9 @@ func (s *StateStore) validateLedgerInvariants() error {
 		return fmt.Errorf("%w: system balances do not match journals", ErrInvalidState)
 	}
 	if err := validateReservedBalance(s.Reservations, s.Balances); err != nil {
+		return err
+	}
+	if err := validateTradingInvariants(s); err != nil {
 		return err
 	}
 	return nil

@@ -40,7 +40,10 @@ func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*St
 	}
 	switch batch.CommandType {
 	case wal.CommandPlaceLimit, wal.CommandPlaceMarket, wal.CommandCancel:
-		return applyReservationBatch(current, batch)
+		if isLegacyReservationBatch(batch) {
+			return applyReservationBatch(current, batch)
+		}
+		return applyFundedOrderBatch(current, batch)
 	}
 	if _, ok := commandEventType(batch.CommandType); !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedCommand, batch.CommandType)

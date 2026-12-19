@@ -288,6 +288,13 @@ func validateCancelJournal(journal Journal, reservation Reservation, amount int6
 }
 
 func validateTradeSettlementPostings(journal Journal, reservation Reservation, amount int64, accounts map[uint64]Account) error {
+	return validateTradeSettlementJournalTotal(journal, reservation, amount, accounts)
+}
+
+func validateTradeSettlementJournalTotal(journal Journal, reservation Reservation, total int64, accounts map[uint64]Account) error {
+	if total <= 0 {
+		return fmt.Errorf("%w: trade settlement reserved total must be >0", ErrInvalidReservation)
+	}
 	if err := validateJournalFields(journal); err != nil {
 		return err
 	}
@@ -302,7 +309,7 @@ func validateTradeSettlementPostings(journal Journal, reservation Reservation, a
 	var matched int
 	for _, posting := range journal.Postings {
 		if postingMatches(posting, reservation.AccountID, wal.LedgerUserReserved,
-			wal.DirectionDebit, reservation.AssetID, amount) {
+			wal.DirectionDebit, reservation.AssetID, total) {
 			matched++
 		}
 	}
@@ -377,6 +384,7 @@ func validateReservationLedger(state *StateStore) error {
 				ErrInvalidState, id, reservation.Version, len(entries))
 		}
 		var previousAfter, consumedTotal, releasedTotal int64
+		tradeJournalTotals := make(map[uint64]int64)
 		for i, entry := range entries {
 			if i == 0 {
 				if entry.MutationType != MutationCreated {
@@ -407,8 +415,9 @@ func validateReservationLedger(state *StateStore) error {
 				if !okAdd {
 					return fmt.Errorf("%w: reservation %d consumed total overflow", ErrInvalidState, id)
 				}
-				if err := validateTradeSettlementPostings(journal, reservation, entry.Amount, state.Accounts); err != nil {
-					return fmt.Errorf("%w: reservation %d: %v", ErrInvalidState, id, err)
+				tradeJournalTotals[entry.JournalID], okAdd = checkedAddInt64(tradeJournalTotals[entry.JournalID], entry.Amount)
+				if !okAdd {
+					return fmt.Errorf("%w: reservation %d journal total overflow", ErrInvalidState, id)
 				}
 			case MutationReleased:
 				var okAdd bool
@@ -420,11 +429,19 @@ func validateReservationLedger(state *StateStore) error {
 					if err := validateCancelJournal(journal, reservation, entry.Amount, state.Accounts); err != nil {
 						return fmt.Errorf("%w: reservation %d: %v", ErrInvalidState, id, err)
 					}
-				} else if err := validateTradeSettlementPostings(journal, reservation, entry.Amount, state.Accounts); err != nil {
-					return fmt.Errorf("%w: reservation %d: %v", ErrInvalidState, id, err)
+				} else {
+					tradeJournalTotals[entry.JournalID], okAdd = checkedAddInt64(tradeJournalTotals[entry.JournalID], entry.Amount)
+					if !okAdd {
+						return fmt.Errorf("%w: reservation %d journal total overflow", ErrInvalidState, id)
+					}
 				}
 			}
 			previousAfter = entry.RemainingAfter
+		}
+		for journalID, total := range tradeJournalTotals {
+			if err := validateTradeSettlementJournalTotal(state.Journals[journalID], reservation, total, state.Accounts); err != nil {
+				return fmt.Errorf("%w: reservation %d journal %d: %v", ErrInvalidState, id, journalID, err)
+			}
 		}
 		if previousAfter != reservation.RemainingAmount ||
 			consumedTotal != reservation.ConsumedAmount ||
