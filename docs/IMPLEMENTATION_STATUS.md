@@ -1,7 +1,7 @@
 # IMPLEMENTATION_STATUS.md — 阶段实际完成状态
 
 > 文档类型：状态记录。
-> 最后核对：2026-12-19（Stage 3.1 已本地提交；Stage 3.2 首版实现完成，待用户最终验收），当前分支 `stage3-design`。
+> 最后核对：2026-12-19（Stage 3.3 已验收闭合；Stage 3.4 待设计），当前分支 `stage3-design`。
 > 核心口径：**设计目标态 ≠ 生产代码完成 ≠ 验收通过**。设计、实施、验收结论必须分开。
 > 证据标签：`[已验证]` 本轮 Git / 源码 / 真实命令执行；`[历史记录]` 交接材料、`docs/` 报告与历史 Commit；`[MAINTAINER REVIEW (NOT INDEPENDENT)]` maintainer 自审/差异复核，非独立验收；`[用户最终验收]` 用户保留最终验收权；`[范围外]` 当前阶段未覆盖。
 
@@ -10,14 +10,14 @@
 | 项目 | 当前事实 |
 | --- | --- |
 | 当前分支 | `stage3-design`，跟踪 `origin/stage3-design` |
-| HEAD | `fa1a947bea3cdd8faafc842eb24f0f6025fc3f59`（`Implement Stage 3.1 strict schema codec and WAL support`） |
-| `origin/stage3-design` | `8f9a23e1491206e3a66dcdf75a3ff3bf39d3032f`；本地 HEAD 领先 3 个提交 |
+| HEAD | `d4187e4f0aa0212c2d657f7023ae978a7aa2c584`（`Implement Stage 3.2 account, asset, and system control state`） |
+| `origin/stage3-design` | `8f9a23e1491206e3a66dcdf75a3ff3bf39d3032f`；本地 HEAD 领先 4 个提交 |
 | `origin/dev` / 本地 `dev` | `508ab4eac3b0c723109b27c3b2a45711501ed142` |
-| `dev...stage3-design` | `0 9`，即设计分支比 `dev` 多 9 个提交 |
+| `dev...stage3-design` | `0 10`，即设计分支比 `dev` 多 10 个提交 |
 | 远端 | `git@github.com:yiiewang/crypt-exchange.git` |
 | Go module / 工具链 | `github.com/cloakscn/crypto-exchange`；`go.mod` 声明 `go 1.23.3`，历史记录中的本机工具链为 `go1.24.13 linux/amd64` |
-| 本轮工作区 | 去版本化收敛与 Stage 3.1 已在本地提交；Stage 3.2 首版实现完成（`ledger` 包）但未提交，工作区含 `ledger/` 新包、3.2 规格与治理文档更新 |
-| Commit / Push | 去版本化与 Stage 3.1 已在本地 Commit；Stage 3.2 未 Commit；Push 未授权、未执行 |
+| 本轮工作区 | 去版本化、Stage 3.1、Stage 3.2 均已在本地提交；Stage 3.3 首版实现完成（`ledger` 包：Journal/Posting/Credit、模拟入账、余额投影）并经用户最终验收闭合；本轮提交包含 `ledger/` 变更、3.3 规格与治理文档 |
+| Commit / Push | 去版本化、Stage 3.1、Stage 3.2、Stage 3.3 已在本地 Commit；Push 未授权、未执行 |
 
 历史 Commit 定位：
 
@@ -26,7 +26,8 @@
 - `8f9a23e`：Stage 2 文档整理，`origin/stage3-design` 当前位置。
 - `8f79e36`：历史 Stage 3.1 V2 协议基础设施；已被 `3171d68` 取代，不再是现行目标态证据。
 - `3171d68`：完成代码去版本化收敛。
-- `fa1a947`：本地 `stage3-design` HEAD，提交 Stage 3.1 严格 Codec/WAL 规格内实现、用户验收闭合文档与过渡例外登记。
+- `fa1a947`：提交 Stage 3.1 严格 Codec/WAL 规格内实现、用户验收闭合文档与过渡例外登记。
+- `d4187e4`：本地 `stage3-design` HEAD，提交 Stage 3.2 `ledger` 首版实现（Account/Asset/SystemControl/ApplyBatch）、3.2 规格与状态文档。
 
 ## 2. 阶段状态总表
 
@@ -36,13 +37,13 @@
 | Stage 2 文档整理 | `8f9a23e` 完成 | `docs/STAGE2_*.md` 存在 | **[已验证] 历史文档已入库** |
 | Stage 3 六份设计文档 | 历史上曾有设计冻结结论 | 本轮已清理为单一 schema 目标态；`STAGE3_MIGRATION_DESIGN.md` 为历史归档 | **[已验证] 文档目标态已统一；设计结论不等于代码完成** |
 | Stage 3.1 Domain / Schema / WAL | 历史 HEAD 含版本化协议基础设施与测试 | 去版本化与严格 Codec/WAL 已在本地提交（`fa1a947`），payload DTO 与 `AssetID` 校验已修正；旧在线 Append/旧 Codec 登记为过渡例外；四条基线命令均通过 | **[用户最终验收] Stage 3.1 已闭合（按 §3.4 调整范围）；已本地 Commit、未 Push；完整 Stage 3 FZ 矩阵仍 NOT COVERED** |
-| Stage 3.2 Account / Asset / Balance | 规格 `docs/STAGE3_2_IMPLEMENTATION_SPEC.md` 已确认并进入首版实现 | 新增 `ledger` 包：Account/Asset/SystemControl、Clone/不变量、`ApplyBatch` 与专项测试；Balance 只保留空投影；`domain`/`engine`/`wal` 未修改 | **[已验证] 首版实现完成；待用户最终验收；未 Commit** |
-| Stage 3.3 Journal / Ledger | 待规划 | 无 Journal / Posting / 账务不变量 | [范围外] 未实施 |
+| Stage 3.2 Account / Asset / Balance | 规格 `docs/STAGE3_2_IMPLEMENTATION_SPEC.md` 已确认并完成首版实现 | 新增 `ledger` 包：Account/Asset/SystemControl、Clone/不变量、`ApplyBatch` 与专项测试；Balance 只保留空投影；`domain`/`engine`/`wal` 未修改 | **[用户最终验收] Stage 3.2 已闭合（2026-12-19 用户最终验收）；已本地 Commit `d4187e4`；未 Push；完整 Stage 3 FZ 矩阵仍 NOT COVERED** |
+| Stage 3.3 Journal / Ledger | 规格 `docs/STAGE3_3_IMPLEMENTATION_SPEC.md` 已确认并完成首版实现 | 新增 `ledger/journal.go` 与扩展 `state.go`/`apply.go`：Journal/Posting/Credit、来源唯一键、模拟入账双向闭合、用户/系统余额投影、独立 Ledger Reference 与专项测试 | **[用户最终验收] Stage 3.3 已闭合（2026-12-19 用户最终验收）；本轮本地 Commit；未 Push；完整 Stage 3 FZ 矩阵仍 NOT COVERED** |
 | Stage 3.4 Reservation | 待规划 | 无 Reservation / ReservationEntry | [范围外] 未实施 |
 | Stage 3.5 Funded Order / Settlement | 待规划 | 无完整资金结算语义 | [范围外] 未实施 |
 | Stage 3.6 Recovery / Integration | 待规划 | 无资金状态 Snapshot 与独立参考验证；无迁移目标 | [范围外] 未实施 |
 
-`docs/STAGE3_TEST_PLAN.md` §16 的 FZ-01～FZ-11 验收矩阵仍保持 `NOT COVERED`（该表描述完整 Stage 3 目标）；Stage 3.1 按调整后范围只覆盖规格 §6.3 列出的可验收子项，已在 `wal/*_test.go` 补充专项测试；Stage 3.2 首版实现只覆盖 Account/Asset/SystemControl Apply，不改变完整 FZ 矩阵状态；不得把范围外 FZ 子项写成 PASS。2026-12-19 用户最终验收仅覆盖 Stage 3.1 调整后范围，不代表完整 Stage 3 已验收。
+`docs/STAGE3_TEST_PLAN.md` §16 的 FZ-01～FZ-11 验收矩阵仍保持 `NOT COVERED`（该表描述完整 Stage 3 目标）；Stage 3.1 按调整后范围只覆盖规格 §6.3 列出的可验收子项，已在 `wal/*_test.go` 补充专项测试；Stage 3.2 首版实现只覆盖 Account/Asset/SystemControl Apply，不改变完整 FZ 矩阵状态；不得把范围外 FZ 子项写成 PASS。2026-12-19 用户最终验收覆盖 Stage 3.1 调整后范围与 Stage 3.2 首版范围，不代表完整 Stage 3 已验收。
 
 ## 3. 设计目标态与代码差异
 
@@ -56,7 +57,7 @@
 
 **[已验证] 当前实施状态与过渡例外：**
 
-- 本地当前 HEAD `fa1a947` 已包含去版本化收敛（`3171d68`）与 Stage 3.1 严格 Codec/WAL 提交；Stage 3.2 首版在 `ledger` 包实现，尚未 Commit；
+- 本地当前 HEAD `d4187e4` 已包含去版本化（`3171d68`）、Stage 3.1 严格 Codec/WAL（`fa1a947`）与 Stage 3.2 `ledger` 首版实现；Stage 3.3 首版实现已验收闭合并随本轮提交；
 - **过渡例外（已登记）：双 Codec / 双 WAL 路径**。`wal/codec.go` 仍保留旧 `encodePayload`/`decodePayload`，`wal/wal.go` 仍保留 `Append(domain.EventBatch)` 与 `scanFile`；`ReadAllRecords` 严格读回不读取在线 `Append` 写出的旧格式记录。按用户 2026-12-19 决策，旧路径作为在线基线过渡例外写入规格 §3.4，不是 Stage 3 目标 schema，不得新增调用方；后续阶段切换在线 `commitBatch` 时一并设计并移除；
 - **已修正项 2：Payload DTO 已接入编解码**。`EventEnvelope.Payload` 改为封闭的 `EventPayload` 强类型接口；严格 Decoder 按 `eventType` 返回 19 类 payload DTO，严格 Encoder 从 DTO 序列化并用同一严格解码路径回验，不再透传 `json.RawMessage`；
 - **已修正项 3：`AssetID` 规范校验已补齐**。`validAssetID` 统一校验 1–32 字节 ASCII 大写及 `A-Z`、`0-9`、`_`、`-`、`.`，覆盖事件、Posting 与 ManagementResult，并补充正向/拒绝测试；
@@ -114,7 +115,7 @@ Stage 3.1 严格 Codec 规格内实现（调整后范围；第 2、3 项已修�
 - `wal/schema_test.go`、`wal/codec_test.go`、`wal/append_expected_test.go`：新增/扩展严格 Codec、字段矩阵、Result Union、19 类事件、payload DTO 往返、`AssetID` 正反例、AppendExpected 并发与故障注入测试；
 - 本阶段未修改 `engine/execution.go`、`domain/`、`main.go`、`server.go`、`README.md` 或 `CHANGELOG.md`；未切换在线 `commitBatch`；已由 `fa1a947` 本地提交，未 Push。
 
-去版本化收敛 `3171d68` 与 Stage 3.1 严格 Codec/WAL `fa1a947` 已在本地提交；当前工作区未提交改动为 Stage 3.2 首版实现与文档；全程未 Push、合并或部署。
+去版本化收敛 `3171d68`、Stage 3.1 严格 Codec/WAL `fa1a947`、Stage 3.2 `ledger` 首版实现 `d4187e4` 与 Stage 3.3 首版实现已在本地提交；全程未 Push、合并或部署。
 
 ## 6. 当前阻塞与待决事项
 
@@ -123,7 +124,8 @@ Stage 3.1 严格 Codec 规格内实现（调整后范围；第 2、3 项已修�
 | 现行设计目标态 | 文档已统一；Stage 3.1 按 §3.4 调整范围规格内实施完成 |
 | HEAD 历史协议基础设施 | 已由 `3171d68` 去版本化、`fa1a947` 提交 Stage 3.1；不再含历史版本分派与 V2 专属文件 |
 | Stage 3.1 实施状态 | 已闭合（按 §3.4 调整范围，2026-12-19 用户最终验收）；第 2、3 项已修正；旧在线 Append/旧 Codec 已登记为过渡例外；已本地 Commit `fa1a947`；未 Push |
-| Stage 3.2 实施状态 | 首版实现完成（`ledger` 包：Account/Asset/SystemControl/ApplyBatch）；Balance 仍为空投影；`domain`/`engine`/`wal` 未修改；待用户最终验收；未 Commit |
+| Stage 3.2 实施状态 | 已闭合（2026-12-19 用户最终验收）；首版实现完成（`ledger` 包：Account/Asset/SystemControl/ApplyBatch）；Balance 仍为空投影；`domain`/`engine`/`wal` 未修改；已本地 Commit `d4187e4`；未 Push |
+| Stage 3.3 实施状态 | 已闭合（2026-12-19 用户最终验收）；首版实现完成（`ledger` 包：Journal/Posting/Credit、Journal 来源唯一键、模拟入账 Batch、用户/系统余额投影）；`domain`/`engine`/`wal` 未修改；本轮本地 Commit；未 Push |
 | 在线基线过渡例外 | 已按规格 §3.4 登记；旧 Append/旧 Codec 保留，禁止新增调用方；后续阶段与在线切换一起移除 |
 | 在线 `commitBatch` 切换 | 未做；规格明确排除，留待后续阶段 |
 | 资金业务 / Snapshot / Migration | 未做；属于后续阶段 |
@@ -131,8 +133,8 @@ Stage 3.1 严格 Codec 规格内实现（调整后范围；第 2、3 项已修�
 | 自动化测试 | 本轮真实执行四条基线命令与 `git diff --check`，全部 PASS；第 2、3 项已有专项测试覆盖；过渡例外按 §3.4 不纳入 3.1 单一路径验收；FZ 矩阵范围外子项仍 NOT COVERED |
 | `AppendExpected` 是否接入 Engine | 现行规格规定 Stage 3.1 不切换在线 `commitBatch`；后续阶段另行授权 |
 | `README.md` | 仍为早期项目描述，与当前架构不一致；修正需单独授权 |
-| 状态文档同步 | 本轮已同步：Stage 3.1 按 §3.4 调整范围闭合，2026-12-19 用户最终验收已记录 |
-| Commit / Push / 合并 / 部署 | 去版本化与 Stage 3.1 已本地 Commit（`3171d68`、`fa1a947`）；Stage 3.2 未 Commit；Push、合并、部署未授权、未执行 |
+| 状态文档同步 | 本轮已同步：Stage 3.1 按 §3.4 调整范围闭合、Stage 3.2 首版验收闭合、Stage 3.3 首版验收闭合；2026-12-19 用户最终验收记录已保留 |
+| Commit / Push / 合并 / 部署 | 去版本化、Stage 3.1、Stage 3.2 已本地 Commit（`3171d68`、`fa1a947`、`d4187e4`）；Stage 3.3 未 Commit；Push、合并、部署未授权、未执行 |
 
 ## 7. Stash 记录（用户决定：保留，不处理）
 
@@ -170,14 +172,21 @@ orderbook/orderbook_test.go | 488 --------------------------------------------
 - **[2026-12-19 用户决策]** 选择方案 2：将旧在线 Append/旧 Codec 正式登记为 Stage 3.1 过渡例外并写入规格 §3.4；Stage 3.1 按调整后范围规格内实施完成，过渡例外移除留待后续在线切换阶段。
 - **[2026-12-19 用户最终验收]** Stage 3.1 按 §3.4 调整范围经用户最终验收通过并闭合；该验收仅覆盖 Stage 3.1 调整后范围，不覆盖完整 Stage 3 后续范围；该时点未 Commit/Push。
 - **[2026-12-19 Commit]** Stage 3.1 已在本地提交 `fa1a947`（未 Push）。
-- **[2026-12-19 Stage 3.2 实施记录]** 用户确认 3.2 规格并开始实现：新增 `ledger` 包（Account/Asset/SystemControl/Clone/不变量/`ApplyBatch`）及专项测试；全量测试/race/vet/diff check 通过，`ledger` 覆盖率 91.6%；待用户最终验收；未 Commit/Push。
+- **[2026-12-19 Stage 3.2 实施记录]** 用户确认 3.2 规格并开始实现：新增 `ledger` 包（Account/Asset/SystemControl/Clone/不变量/`ApplyBatch`）及专项测试；全量测试/race/vet/diff check 通过，`ledger` 覆盖率 91.6%；该时点待用户最终验收、未 Commit/Push（后于同日提交 `d4187e4` 并由用户最终验收闭合）。
+- **[2026-12-19 Commit]** Stage 3.2 已在本地提交 `d4187e4`（未 Push）。
+- **[2026-12-19 Stage 3.3 规格草案]** 用户指示继续后撰写 `docs/STAGE3_3_IMPLEMENTATION_SPEC.md`；该时点待用户确认、尚无实现或 Commit（后经用户确认两条规则并完成首版实现，见同日实施记录）。
+- **[2026-12-19 用户最终验收]** Stage 3.2 首版实现经用户最终验收通过并闭合；该验收仅覆盖 Stage 3.2 范围，不覆盖 Stage 3.3+；未 Push。
+- **[2026-12-19 Stage 3.3 实施记录]** 用户确认两条规则（模拟入账要求 `FundsModeEnabled=true`；`SimulatedCreditApplied.RequestID == Batch.RequestID`）后实现：新增 `ledger/journal.go`，扩展 `state.go`/`apply.go` 支持 Journal/Posting/Credit、来源唯一键、模拟入账双事件闭合、用户/系统余额投影与独立 Ledger Reference 测试；全量测试/race/vet/diff check 通过，`ledger` 覆盖率 83.7%；该时点待用户最终验收、未 Commit/Push（后经用户最终验收闭合并本地提交）。
+- **[2026-12-19 用户最终验收]** Stage 3.3 首版实现经用户最终验收通过并闭合；该验收仅覆盖 Stage 3.3 范围（模拟入账、Journal/Posting/Credit、用户/系统余额投影），不覆盖 Reservation/Entry、其他来源 Journal、订单/结算/Snapshot；未 Push。
 
 ## 9. 当前结论
 
 **[已验证]** 文档目标态已统一；`3171d68` 已提交去版本化收敛，`fa1a947` 已提交 Stage 3.1 严格 Codec/WAL。Stage 3.1 按调整后范围规格内实施完成：严格 Codec 与 `WAL.NextSequence`/`AppendExpected`/`ReadAllRecords` 已有；第 2 项 payload DTO 已接入严格编解码，第 3 项 `AssetID` 规范校验已补齐并通过正向/拒绝测试；第 1 项旧在线 Append/旧 Codec 已按规格 §3.4 正式登记为过渡例外，不在 3.1 单一路径验收范围内，留待后续在线切换阶段移除。四条基线命令与 `git diff --check` 通过。Stage 3.1 已本地 Commit、未 Push；在线 `commitBatch` 未切换，资金业务/Snapshot/Migration 未做。
 
-**[已验证] Stage 3.2 首版实现**：新增独立 `ledger` 包，实现 Account/Asset/SystemControl 状态、Clone/不变量与 `ApplyBatch`，覆盖 AccountCreated/AccountStatusChanged/AssetCreated/AssetStatusChanged/FundsModePrepared/FundsTradingActivated；Balance 仍为空投影，未引入 Journal/Posting/Reservation/订单/Settlement/Snapshot 资金状态。全量测试、race、vet、`git diff --check` 通过，`ledger` 覆盖率 91.6%；尚未 Commit，待用户最终验收。
+**[已验证] Stage 3.2 首版实现**：新增独立 `ledger` 包，实现 Account/Asset/SystemControl 状态、Clone/不变量与 `ApplyBatch`，覆盖 AccountCreated/AccountStatusChanged/AssetCreated/AssetStatusChanged/FundsModePrepared/FundsTradingActivated；Balance 仍为空投影，未引入 Journal/Posting/Reservation/订单/Settlement/Snapshot 资金状态。全量测试、race、vet、`git diff --check` 通过，`ledger` 覆盖率 91.6%；已本地提交 `d4187e4`，未 Push；2026-12-19 用户最终验收通过并闭合。
 
-**[用户最终验收]** 2026-12-19 用户确认 Stage 3.1 按 §3.4 调整范围最终验收通过并闭合；该验收不覆盖完整 Stage 3 后续范围（FZ 全量矩阵仍 NOT COVERED、在线 `commitBatch` 未切换、资金业务/Snapshot/Migration 未做）。Stage 3.2 尚未进行用户最终验收。
+**[已验证] Stage 3.3 首版实现**：扩展 `ledger` 包，新增 Journal/Posting/Credit、Journal 来源唯一键、模拟入账双事件闭合与用户/系统余额投影；模拟入账要求 `FundsModeEnabled=true` 且 `SimulatedCreditApplied.RequestID == Batch.RequestID`；含独立 Ledger Reference 与拒绝用例。全量测试、race、vet、`git diff --check` 通过，`ledger` 覆盖率 83.7%；未引入 Reservation/Entry、其他来源 Journal、订单/结算/Snapshot；2026-12-19 用户最终验收通过并闭合，本轮本地 Commit，未 Push。
 
-**[MAINTAINER REVIEW (NOT INDEPENDENT)]** 此前“规格内实施完成”的错误结论已撤回；当前结论按用户 2026-12-19 方案 2 的范围调整及最终验收成立，Stage 3.1 已闭合（调整后范围）；Stage 3.2 首版实现完成待验收。Push、合并、部署均未授权。
+**[用户最终验收]** 2026-12-19 用户确认 Stage 3.1 按 §3.4 调整范围最终验收通过并闭合；同日用户确认 Stage 3.2 首版实现与 Stage 3.3 首版实现最终验收通过并闭合。三次验收均不覆盖完整 Stage 3 后续范围（FZ 全量矩阵仍 NOT COVERED、在线 `commitBatch` 未切换、Reservation/Entry、其他来源 Journal、订单/结算/Snapshot 资金状态/Migration 未做）。
+
+**[MAINTAINER REVIEW (NOT INDEPENDENT)]** 此前“规格内实施完成”的错误结论已撤回；当前结论按用户 2026-12-19 方案 2 的范围调整及最终验收成立，Stage 3.1 已闭合（调整后范围）、Stage 3.2 已闭合（首版范围）、Stage 3.3 已闭合（首版范围）。Push、合并、部署均未授权。

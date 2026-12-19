@@ -29,10 +29,14 @@ func validTestAsset(id string) Asset {
 
 func TestNewStateStoreAndClone(t *testing.T) {
 	state := NewStateStore()
-	if state.Accounts == nil || state.Assets == nil || state.Balances == nil {
+	if state.Accounts == nil || state.Assets == nil || state.Balances == nil ||
+		state.SystemBalances == nil || state.Journals == nil ||
+		state.JournalSources == nil || state.Credits == nil {
 		t.Fatal("NewStateStore returned nil map")
 	}
-	if len(state.Accounts) != 0 || len(state.Assets) != 0 || len(state.Balances) != 0 {
+	if len(state.Accounts) != 0 || len(state.Assets) != 0 || len(state.Balances) != 0 ||
+		len(state.SystemBalances) != 0 || len(state.Journals) != 0 ||
+		len(state.JournalSources) != 0 || len(state.Credits) != 0 {
 		t.Fatal("NewStateStore returned non-empty state")
 	}
 	if state.Control != (SystemControl{}) {
@@ -41,8 +45,6 @@ func TestNewStateStoreAndClone(t *testing.T) {
 
 	state.Accounts[1] = validTestAccount(1, wal.AccountActive, 1)
 	state.Assets["BTC"] = validTestAsset("BTC")
-	key := BalanceKey{AccountID: 1, AssetID: "BTC"}
-	state.Balances[key] = Balance{Available: 10, Reserved: 2}
 	if err := state.validateInvariants(); err != nil {
 		t.Fatalf("valid state invariants: %v", err)
 	}
@@ -55,15 +57,11 @@ func TestNewStateStoreAndClone(t *testing.T) {
 	account.Status = wal.AccountFrozen
 	clone.Accounts[1] = account
 	clone.Assets["BTC"] = Asset{AssetID: "BTC", Scale: 2, Status: wal.AssetDisabled, CreatedEventSequence: 1}
-	clone.Balances[key] = Balance{Available: 0, Reserved: 0}
 	if state.Accounts[1].Status != wal.AccountActive {
 		t.Fatal("clone mutation changed original account")
 	}
 	if state.Assets["BTC"].Scale != 8 {
 		t.Fatal("clone mutation changed original asset")
-	}
-	if state.Balances[key] != (Balance{Available: 10, Reserved: 2}) {
-		t.Fatal("clone mutation changed original balance")
 	}
 	if (*StateStore)(nil).Clone() != nil {
 		t.Fatal("nil clone should return nil")
@@ -85,6 +83,18 @@ func TestValidateInvariantsRejectsInvalidState(t *testing.T) {
 		{"nil_accounts", func(s *StateStore) { s.Accounts = nil }},
 		{"nil_assets", func(s *StateStore) { s.Assets = nil }},
 		{"nil_balances", func(s *StateStore) { s.Balances = nil }},
+		{"nil_system_balances", func(s *StateStore) { s.SystemBalances = nil }},
+		{"nil_journals", func(s *StateStore) { s.Journals = nil }},
+		{"nil_journal_sources", func(s *StateStore) { s.JournalSources = nil }},
+		{"nil_credits", func(s *StateStore) { s.Credits = nil }},
+		{"balance_without_journal", func(s *StateStore) {
+			s.Balances[BalanceKey{AccountID: 1, AssetID: "BTC"}] = Balance{Available: 1}
+		}},
+		{"system_balance_without_journal", func(s *StateStore) {
+			s.SystemBalances[SystemBalanceKey{
+				AccountID: 1, AssetID: "BTC", LedgerAccountCode: wal.LedgerExternalClearing,
+			}] = SystemBalance{DebitTotal: 1}
+		}},
 		{"account_key_mismatch", func(s *StateStore) { s.Accounts[1] = validTestAccount(2, wal.AccountActive, 1) }},
 		{"zero_account_id", func(s *StateStore) { s.Accounts[0] = validTestAccount(0, wal.AccountActive, 1) }},
 		{"invalid_account_type", func(s *StateStore) {

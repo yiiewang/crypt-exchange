@@ -7,7 +7,7 @@ import (
 	"github.com/cloakscn/crypto-exchange/wal"
 )
 
-// ApplyBatch applies one supported management EventBatch as a pure candidate
+// ApplyBatch applies one supported EventBatch as a pure candidate
 // transformation. It never mutates current and never performs WAL I/O.
 func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*StateStore, error) {
 	if current == nil {
@@ -25,24 +25,26 @@ func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*St
 	if batch.AccountVersionChanges == nil {
 		return nil, fmt.Errorf("%w: accountVersionChanges missing", ErrInvalidBatch)
 	}
-	if len(batch.Events) != 1 {
-		return nil, fmt.Errorf("%w: expected exactly one event, got %d", ErrInvalidBatch, len(batch.Events))
-	}
 	if batch.IdempotencyResult == nil {
 		return nil, fmt.Errorf("%w: idempotencyResult missing", ErrInvalidBatch)
 	}
+	if len(batch.Events) == 0 {
+		return nil, fmt.Errorf("%w: events missing", ErrInvalidBatch)
+	}
+	if err := validateBatchEvents(batch); err != nil {
+		return nil, err
+	}
 
+	if batch.CommandType == wal.CommandSimulatedCredit {
+		return applySimulatedCreditBatch(current, batch)
+	}
+	if _, ok := commandEventType(batch.CommandType); !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnsupportedCommand, batch.CommandType)
+	}
+	if len(batch.Events) != 1 {
+		return nil, fmt.Errorf("%w: expected exactly one event, got %d", ErrInvalidBatch, len(batch.Events))
+	}
 	event := batch.Events[0]
-	if event.Type != event.Data.EventType {
-		return nil, fmt.Errorf("%w: event type %q != envelope eventType %q", ErrInvalidBatch, event.Type, event.Data.EventType)
-	}
-	if event.Data.EventSequence == 0 {
-		return nil, fmt.Errorf("%w: eventSequence must be >=1", ErrInvalidBatch)
-	}
-	if batch.IdempotencyResult.EventSequenceStart != event.Data.EventSequence ||
-		batch.IdempotencyResult.EventSequenceEnd != event.Data.EventSequence {
-		return nil, fmt.Errorf("%w: idempotency event sequence range does not match event", ErrInvalidBatch)
-	}
 	if event.Data.Scope != wal.ScopeGlobal || event.Data.Market != "" {
 		return nil, fmt.Errorf("%w: %s must be GLOBAL with empty market", ErrInvalidBatch, event.Type)
 	}
@@ -57,6 +59,181 @@ func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*St
 	affected, err := applyManagementEvent(working, event)
 	if err != nil {
 		return nil, err
+	}
+	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
+		return nil, err
+	}
+	if err := working.validateInvariants(); err != nil {
+		return nil, err
+	}
+	return working, nil
+}
+
+func validateBatchEvents(batch wal.EventBatch) error {
+	firstSequence := batch.Events[0].Data.EventSequence
+	if firstSequence == 0 {
+		return fmt.Errorf("%w: eventSequence must be >=1", ErrInvalidBatch)
+	}
+	previous := firstSequence
+	for i, event := range batch.Events {
+		if event.Type != event.Data.EventType {
+			return fmt.Errorf("%w: event type %q != envelope eventType %q", ErrInvalidBatch, event.Type, event.Data.EventType)
+		}
+		if event.Data.EventSequence == 0 {
+			return fmt.Errorf("%w: eventSequence must be >=1", ErrInvalidBatch)
+		}
+		if i > 0 && event.Data.EventSequence != previous+1 {
+			return fmt.Errorf("%w: eventSequence %d is not previous %d + 1",
+				ErrInvalidBatch, event.Data.EventSequence, previous)
+		}
+		previous = event.Data.EventSequence
+	}
+	if batch.IdempotencyResult.EventSequenceStart != firstSequence ||
+		batch.IdempotencyResult.EventSequenceEnd != previous {
+		return fmt.Errorf("%w: idempotency event sequence range does not match events", ErrInvalidBatch)
+	}
+	return nil
+}
+
+func applySimulatedCreditBatch(current *StateStore, batch wal.EventBatch) (*StateStore, error) {
+	if len(batch.Events) != 2 {
+		return nil, fmt.Errorf("%w: SIMULATED_CREDIT requires exactly 2 events, got %d", ErrInvalidBatch, len(batch.Events))
+	}
+	var creditPayload *wal.SimulatedCreditAppliedPayload
+	var journalPayload *wal.JournalPostedPayload
+	var creditEventSequence uint64
+	var journalEventSequence uint64
+	for _, event := range batch.Events {
+		if event.Data.Scope != wal.ScopeGlobal || event.Data.Market != "" {
+			return nil, fmt.Errorf("%w: %s must be GLOBAL with empty market", ErrInvalidBatch, event.Type)
+		}
+		switch event.Type {
+		case wal.EventSimulatedCreditApplied:
+			if creditPayload != nil {
+				return nil, fmt.Errorf("%w: duplicate SimulatedCreditApplied event", ErrInvalidBatch)
+			}
+			payload, ok := event.Data.Payload.(*wal.SimulatedCreditAppliedPayload)
+			if !ok || payload == nil {
+				return nil, fmt.Errorf("%w: SimulatedCreditApplied payload type", ErrInvalidBatch)
+			}
+			creditPayload = payload
+			creditEventSequence = event.Data.EventSequence
+		case wal.EventJournalPosted:
+			if journalPayload != nil {
+				return nil, fmt.Errorf("%w: duplicate JournalPosted event", ErrInvalidBatch)
+			}
+			payload, ok := event.Data.Payload.(*wal.JournalPostedPayload)
+			if !ok || payload == nil {
+				return nil, fmt.Errorf("%w: JournalPosted payload type", ErrInvalidBatch)
+			}
+			journalPayload = payload
+			journalEventSequence = event.Data.EventSequence
+		default:
+			return nil, fmt.Errorf("%w: event %q not allowed in SIMULATED_CREDIT batch", ErrInvalidBatch, event.Type)
+		}
+	}
+	if creditPayload == nil || journalPayload == nil {
+		return nil, fmt.Errorf("%w: SIMULATED_CREDIT requires SimulatedCreditApplied and JournalPosted", ErrInvalidBatch)
+	}
+	if !current.Control.FundsModeEnabled {
+		return nil, ErrFundsModeDisabled
+	}
+	if creditPayload.RequestID == "" || creditPayload.RequestID != batch.RequestID {
+		return nil, fmt.Errorf("%w: simulated credit requestId does not match batch", ErrInvalidBatch)
+	}
+	if creditPayload.CreditID == 0 || creditPayload.AccountID == 0 || creditPayload.JournalID == 0 ||
+		creditPayload.SourceID == 0 || creditPayload.SourceOrdinal != 1 ||
+		creditPayload.SourceType != wal.JournalSimulatedCredit ||
+		!validAssetID(creditPayload.AssetID) || creditPayload.Amount <= 0 {
+		return nil, fmt.Errorf("%w: simulated credit fields invalid", ErrInvalidBatch)
+	}
+	creditAccount, ok := current.Accounts[creditPayload.AccountID]
+	if !ok {
+		return nil, fmt.Errorf("%w: %d", ErrAccountNotFound, creditPayload.AccountID)
+	}
+	if creditAccount.Type != wal.AccountUser || creditAccount.Status != wal.AccountActive {
+		return nil, fmt.Errorf("%w: credit account %d must be ACTIVE USER", ErrInvalidTransition, creditPayload.AccountID)
+	}
+	creditAsset, ok := current.Assets[creditPayload.AssetID]
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrAssetNotFound, creditPayload.AssetID)
+	}
+	if creditAsset.Status != wal.AssetActive {
+		return nil, fmt.Errorf("%w: asset %q is not ACTIVE", ErrInvalidTransition, creditPayload.AssetID)
+	}
+	if _, exists := current.Credits[creditPayload.CreditID]; exists {
+		return nil, fmt.Errorf("%w: %d", ErrDuplicateCredit, creditPayload.CreditID)
+	}
+	if _, exists := current.Journals[creditPayload.JournalID]; exists {
+		return nil, fmt.Errorf("%w: %d", ErrDuplicateJournal, creditPayload.JournalID)
+	}
+	sourceKey := JournalSourceKey{
+		SourceType:    wal.JournalSimulatedCredit,
+		SourceID:      creditPayload.SourceID,
+		SourceOrdinal: 1,
+	}
+	if _, exists := current.JournalSources[sourceKey]; exists {
+		return nil, fmt.Errorf("%w: %+v", ErrDuplicateSource, sourceKey)
+	}
+
+	postings := make([]Posting, len(journalPayload.Postings))
+	for i, posting := range journalPayload.Postings {
+		postings[i] = Posting{
+			AccountID:         posting.AccountID,
+			LedgerAccountCode: posting.LedgerAccountCode,
+			AssetID:           posting.AssetID,
+			Direction:         posting.Direction,
+			Amount:            posting.Amount,
+		}
+	}
+	journal := Journal{
+		JournalID:       journalPayload.JournalID,
+		SourceType:      journalPayload.SourceType,
+		SourceID:        journalPayload.SourceID,
+		SourceOrdinal:   journalPayload.SourceOrdinal,
+		AssetID:         journalPayload.AssetID,
+		ReservationID:   journalPayload.ReservationID,
+		Postings:        postings,
+		EventSequence:   journalEventSequence,
+		CommandSequence: batch.CommandSequence,
+	}
+	credit := Credit{
+		CreditID:      creditPayload.CreditID,
+		AccountID:     creditPayload.AccountID,
+		AssetID:       creditPayload.AssetID,
+		Amount:        creditPayload.Amount,
+		JournalID:     creditPayload.JournalID,
+		SourceType:    creditPayload.SourceType,
+		SourceID:      creditPayload.SourceID,
+		SourceOrdinal: creditPayload.SourceOrdinal,
+		RequestID:     creditPayload.RequestID,
+		EventSequence: creditEventSequence,
+	}
+	if err := validateSimulatedCreditJournal(journal, credit, current.Accounts); err != nil {
+		return nil, err
+	}
+	for _, posting := range journal.Postings {
+		account := current.Accounts[posting.AccountID]
+		if account.Status != wal.AccountActive {
+			return nil, fmt.Errorf("%w: account %d is not ACTIVE", ErrInvalidTransition, posting.AccountID)
+		}
+	}
+
+	working := current.Clone()
+	if working == nil {
+		return nil, fmt.Errorf("%w: clone returned nil", ErrInvalidState)
+	}
+	if err := projectJournal(journal, working.Accounts, working.Assets, working.Balances, working.SystemBalances); err != nil {
+		return nil, err
+	}
+	working.Journals[journal.JournalID] = journal
+	working.JournalSources[journalSourceKey(journal)] = journal.JournalID
+	working.Credits[credit.CreditID] = credit
+
+	affected := make(map[uint64]uint64, len(journal.Postings))
+	for _, posting := range journal.Postings {
+		account := working.Accounts[posting.AccountID]
+		affected[posting.AccountID] = account.Sequence
 	}
 	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
 		return nil, err

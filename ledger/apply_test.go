@@ -390,6 +390,239 @@ func TestApplyBatchValidationErrors(t *testing.T) {
 	}
 }
 
+func findBatchEvent(batch *wal.EventBatch, eventType wal.EventType) *wal.Event {
+	for i := range batch.Events {
+		if batch.Events[i].Type == eventType {
+			return &batch.Events[i]
+		}
+	}
+	return nil
+}
+
+func TestApplyBatchSimulatedCredit(t *testing.T) {
+	state := setupCreditState(t)
+	credit := newCreditPayload(1, "BTC", 1000, 1, 10, 1, "req-credit")
+	journal := newJournalPayload(2, 1, "BTC", 1000, 10, 1)
+	batch := makeSimulatedCreditBatch(5, credit, journal, creditVersionChanges(1, 2, 1, 1), false)
+	next := mustApplyForTest(t, state, batch, 5)
+
+	if len(state.Credits) != 0 || len(state.Journals) != 0 || len(state.Balances) != 0 || len(state.SystemBalances) != 0 {
+		t.Fatal("ApplyBatch mutated current ledger state")
+	}
+	if len(next.Credits) != 1 || len(next.Journals) != 1 || len(next.JournalSources) != 1 {
+		t.Fatalf("ledger counts = %d/%d/%d", len(next.Credits), len(next.Journals), len(next.JournalSources))
+	}
+	storedCredit, ok := next.Credits[1]
+	if !ok || storedCredit.AccountID != 1 || storedCredit.AssetID != "BTC" || storedCredit.Amount != 1000 ||
+		storedCredit.JournalID != 10 || storedCredit.SourceID != 1 || storedCredit.RequestID != "req-credit" {
+		t.Fatalf("stored credit = %+v", storedCredit)
+	}
+	storedJournal, ok := next.Journals[10]
+	if !ok || storedJournal.ReservationID != 0 || storedJournal.SourceType != wal.JournalSimulatedCredit ||
+		len(storedJournal.Postings) != 2 {
+		t.Fatalf("stored journal = %+v", storedJournal)
+	}
+	sourceKey := JournalSourceKey{SourceType: wal.JournalSimulatedCredit, SourceID: 1, SourceOrdinal: 1}
+	if next.JournalSources[sourceKey] != 10 {
+		t.Fatalf("journal source = %d", next.JournalSources[sourceKey])
+	}
+	userKey := BalanceKey{AccountID: 1, AssetID: "BTC"}
+	if next.Balances[userKey] != (Balance{Available: 1000, Reserved: 0}) {
+		t.Fatalf("user balance = %+v", next.Balances[userKey])
+	}
+	systemKey := SystemBalanceKey{AccountID: 2, AssetID: "BTC", LedgerAccountCode: wal.LedgerExternalClearing}
+	if next.SystemBalances[systemKey] != (SystemBalance{DebitTotal: 1000, CreditTotal: 0}) {
+		t.Fatalf("system balance = %+v", next.SystemBalances[systemKey])
+	}
+	if next.Accounts[1].Sequence != 2 || next.Accounts[2].Sequence != 2 {
+		t.Fatalf("account sequences = %d/%d", next.Accounts[1].Sequence, next.Accounts[2].Sequence)
+	}
+}
+
+func TestApplyBatchSimulatedCreditRejectsInvalid(t *testing.T) {
+	cases := []struct {
+		name    string
+		noFunds bool
+		want    error
+		mutate  func(*testing.T, *StateStore, *wal.EventBatch, *wal.SimulatedCreditAppliedPayload, *wal.JournalPostedPayload)
+	}{
+		{"funds_mode_disabled", true, ErrFundsModeDisabled, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+		}},
+		{"request_id_mismatch", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.RequestID = "other"
+		}},
+		{"empty_request_id", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.RequestID = ""
+			b.RequestID = ""
+		}},
+		{"missing_credit_event", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.Events = b.Events[1:]
+		}},
+		{"missing_journal_event", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.Events = b.Events[:1]
+		}},
+		{"wrong_event_type", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			event := findBatchEvent(b, wal.EventSimulatedCreditApplied)
+			event.Type = wal.EventAssetCreated
+			event.Data.EventType = wal.EventAssetCreated
+			event.Data.Payload = assetCreatedPayload("BTC")
+		}},
+		{"wrong_credit_payload_type", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			findBatchEvent(b, wal.EventSimulatedCreditApplied).Data.Payload = &wal.AssetCreatedPayload{}
+		}},
+		{"event_sequence_gap", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.Events[1].Data.EventSequence = 7
+			b.IdempotencyResult.EventSequenceEnd = 7
+		}},
+		{"idempotency_range_mismatch", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.IdempotencyResult.EventSequenceEnd = 7
+		}},
+		{"credit_scope_market", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			findBatchEvent(b, wal.EventSimulatedCreditApplied).Data.Scope = wal.ScopeMarket
+		}},
+		{"journal_market_nonempty", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			findBatchEvent(b, wal.EventJournalPosted).Data.Market = "BTCUSDT"
+		}},
+		{"credit_id_zero", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.CreditID = 0
+		}},
+		{"credit_source_ordinal", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.SourceOrdinal = 2
+		}},
+		{"credit_amount_zero", false, ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.Amount = 0
+		}},
+		{"credit_account_missing", false, ErrAccountNotFound, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.AccountID = 99
+		}},
+		{"credit_account_system", false, ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.AccountID = 2
+		}},
+		{"credit_asset_missing", false, ErrAssetNotFound, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			c.AssetID = "ETH"
+		}},
+		{"user_account_frozen", false, ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			account := s.Accounts[1]
+			account.Status = wal.AccountFrozen
+			s.Accounts[1] = account
+		}},
+		{"system_account_frozen", false, ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			account := s.Accounts[2]
+			account.Status = wal.AccountFrozen
+			s.Accounts[2] = account
+		}},
+		{"asset_disabled", false, ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			asset := s.Assets["BTC"]
+			asset.Status = wal.AssetDisabled
+			s.Assets["BTC"] = asset
+		}},
+		{"journal_id_mismatch", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.JournalID = 11
+		}},
+		{"journal_source_id_mismatch", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.SourceID = 2
+		}},
+		{"journal_source_type", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.SourceType = wal.JournalTradeSettlement
+		}},
+		{"journal_source_ordinal", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.SourceOrdinal = 2
+		}},
+		{"journal_reservation_nonzero", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.ReservationID = 1
+		}},
+		{"journal_amount_mismatch", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[1].Amount = 999
+		}},
+		{"journal_wrong_debit_account_type", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].AccountID = 1
+		}},
+		{"journal_fee_revenue", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].LedgerAccountCode = wal.LedgerFeeRevenue
+		}},
+		{"journal_direction_swap", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].Direction = wal.DirectionCredit
+			j.Postings[1].Direction = wal.DirectionDebit
+		}},
+		{"journal_only_one_posting", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings = j.Postings[:1]
+		}},
+		{"journal_extra_posting", false, ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			j.Postings = append(j.Postings, wal.Posting{
+				AccountID:         2,
+				LedgerAccountCode: wal.LedgerExternalClearing,
+				AssetID:           "BTC",
+				Direction:         wal.DirectionCredit,
+				Amount:            1,
+			})
+		}},
+		{"missing_account_changes", false, ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges = []wal.AccountVersionChange{}
+		}},
+		{"extra_account_change", false, ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges = append(b.AccountVersionChanges, wal.AccountVersionChange{AccountID: 3, ExpectedSequence: 1, NewSequence: 2})
+		}},
+		{"unsorted_account_changes", false, ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges[0], b.AccountVersionChanges[1] = b.AccountVersionChanges[1], b.AccountVersionChanges[0]
+		}},
+		{"wrong_account_sequence", false, ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.SimulatedCreditAppliedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges[0].NewSequence = 3
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := setupCreditState(t)
+			if tc.noFunds {
+				state = setupCreditStateWithoutFundsMode(t)
+			}
+			credit := newCreditPayload(1, "BTC", 1000, 1, 10, 1, "req-credit")
+			journal := newJournalPayload(2, 1, "BTC", 1000, 10, 1)
+			changes := creditVersionChanges(1, 2, 1, 1)
+			batch := makeSimulatedCreditBatch(5, credit, journal, changes, false)
+			tc.mutate(t, state, &batch, credit, journal)
+			if _, err := ApplyBatch(state, batch, 5); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if len(state.Credits) != 0 || len(state.Journals) != 0 || len(state.Balances) != 0 || len(state.SystemBalances) != 0 {
+				t.Fatal("failed ApplyBatch mutated current state")
+			}
+			if state.Accounts[1].Sequence != 1 || state.Accounts[2].Sequence != 1 {
+				t.Fatal("failed ApplyBatch mutated current account sequences")
+			}
+		})
+	}
+}
+
+func TestApplyBatchSimulatedCreditRejectsDuplicates(t *testing.T) {
+	base := setupCreditState(t)
+	firstCredit := newCreditPayload(1, "BTC", 1000, 1, 10, 1, "req-credit-1")
+	firstJournal := newJournalPayload(2, 1, "BTC", 1000, 10, 1)
+	firstBatch := makeSimulatedCreditBatch(5, firstCredit, firstJournal, creditVersionChanges(1, 2, 1, 1), false)
+	applied := mustApplyForTest(t, base, firstBatch, 5)
+
+	cases := []struct {
+		name      string
+		creditID  uint64
+		journalID uint64
+		sourceID  uint64
+		want      error
+	}{
+		{"duplicate_credit_id", 1, 11, 2, ErrDuplicateCredit},
+		{"duplicate_journal_id", 2, 10, 2, ErrDuplicateJournal},
+		{"duplicate_source", 2, 11, 1, ErrDuplicateSource},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			credit := newCreditPayload(1, "BTC", 500, tc.creditID, tc.journalID, tc.sourceID, "req-credit-2")
+			journal := newJournalPayload(2, 1, "BTC", 500, tc.journalID, tc.sourceID)
+			batch := makeSimulatedCreditBatch(6, credit, journal, creditVersionChanges(1, 2, 2, 2), false)
+			if _, err := ApplyBatch(applied, batch, 6); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestApplyAccountVersionChangesValidation(t *testing.T) {
 	newState := func() *StateStore {
 		s := NewStateStore()
