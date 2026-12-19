@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sort"
 
 	"github.com/cloakscn/crypto-exchange/wal"
 )
@@ -23,14 +24,17 @@ var (
 )
 
 type StateStore struct {
-	Accounts       map[uint64]Account
-	Assets         map[string]Asset
-	Balances       map[BalanceKey]Balance
-	SystemBalances map[SystemBalanceKey]SystemBalance
-	Journals       map[uint64]Journal
-	JournalSources map[JournalSourceKey]uint64
-	Credits        map[uint64]Credit
-	Control        SystemControl
+	Accounts                map[uint64]Account
+	Assets                  map[string]Asset
+	Balances                map[BalanceKey]Balance
+	SystemBalances          map[SystemBalanceKey]SystemBalance
+	Journals                map[uint64]Journal
+	JournalSources          map[JournalSourceKey]uint64
+	Credits                 map[uint64]Credit
+	Reservations            map[uint64]Reservation
+	ReservationEntries      map[ReservationEntryKey]ReservationEntry
+	ReservationEntrySources map[ReservationEntrySourceKey]ReservationEntryKey
+	Control                 SystemControl
 }
 
 type Account struct {
@@ -67,13 +71,16 @@ type SystemControl struct {
 
 func NewStateStore() *StateStore {
 	return &StateStore{
-		Accounts:       make(map[uint64]Account),
-		Assets:         make(map[string]Asset),
-		Balances:       make(map[BalanceKey]Balance),
-		SystemBalances: make(map[SystemBalanceKey]SystemBalance),
-		Journals:       make(map[uint64]Journal),
-		JournalSources: make(map[JournalSourceKey]uint64),
-		Credits:        make(map[uint64]Credit),
+		Accounts:                make(map[uint64]Account),
+		Assets:                  make(map[string]Asset),
+		Balances:                make(map[BalanceKey]Balance),
+		SystemBalances:          make(map[SystemBalanceKey]SystemBalance),
+		Journals:                make(map[uint64]Journal),
+		JournalSources:          make(map[JournalSourceKey]uint64),
+		Credits:                 make(map[uint64]Credit),
+		Reservations:            make(map[uint64]Reservation),
+		ReservationEntries:      make(map[ReservationEntryKey]ReservationEntry),
+		ReservationEntrySources: make(map[ReservationEntrySourceKey]ReservationEntryKey),
 	}
 }
 
@@ -82,14 +89,17 @@ func (s *StateStore) Clone() *StateStore {
 		return nil
 	}
 	out := &StateStore{
-		Accounts:       make(map[uint64]Account, len(s.Accounts)),
-		Assets:         make(map[string]Asset, len(s.Assets)),
-		Balances:       make(map[BalanceKey]Balance, len(s.Balances)),
-		SystemBalances: make(map[SystemBalanceKey]SystemBalance, len(s.SystemBalances)),
-		Journals:       make(map[uint64]Journal, len(s.Journals)),
-		JournalSources: make(map[JournalSourceKey]uint64, len(s.JournalSources)),
-		Credits:        make(map[uint64]Credit, len(s.Credits)),
-		Control:        s.Control,
+		Accounts:                make(map[uint64]Account, len(s.Accounts)),
+		Assets:                  make(map[string]Asset, len(s.Assets)),
+		Balances:                make(map[BalanceKey]Balance, len(s.Balances)),
+		SystemBalances:          make(map[SystemBalanceKey]SystemBalance, len(s.SystemBalances)),
+		Journals:                make(map[uint64]Journal, len(s.Journals)),
+		JournalSources:          make(map[JournalSourceKey]uint64, len(s.JournalSources)),
+		Credits:                 make(map[uint64]Credit, len(s.Credits)),
+		Reservations:            make(map[uint64]Reservation, len(s.Reservations)),
+		ReservationEntries:      make(map[ReservationEntryKey]ReservationEntry, len(s.ReservationEntries)),
+		ReservationEntrySources: make(map[ReservationEntrySourceKey]ReservationEntryKey, len(s.ReservationEntrySources)),
+		Control:                 s.Control,
 	}
 	for id, account := range s.Accounts {
 		out.Accounts[id] = account
@@ -114,6 +124,15 @@ func (s *StateStore) Clone() *StateStore {
 	for id, credit := range s.Credits {
 		out.Credits[id] = credit
 	}
+	for id, reservation := range s.Reservations {
+		out.Reservations[id] = reservation
+	}
+	for key, entry := range s.ReservationEntries {
+		out.ReservationEntries[key] = entry
+	}
+	for key, entryKey := range s.ReservationEntrySources {
+		out.ReservationEntrySources[key] = entryKey
+	}
 	return out
 }
 
@@ -123,7 +142,9 @@ func (s *StateStore) validateInvariants() error {
 	}
 	if s.Accounts == nil || s.Assets == nil || s.Balances == nil ||
 		s.SystemBalances == nil || s.Journals == nil ||
-		s.JournalSources == nil || s.Credits == nil {
+		s.JournalSources == nil || s.Credits == nil ||
+		s.Reservations == nil || s.ReservationEntries == nil ||
+		s.ReservationEntrySources == nil {
 		return fmt.Errorf("%w: nil state map", ErrInvalidState)
 	}
 	for id, account := range s.Accounts {
@@ -241,15 +262,32 @@ func (s *StateStore) validateLedgerInvariants() error {
 			return fmt.Errorf("%w: credit %d: %v", ErrInvalidState, id, err)
 		}
 	}
-	for id := range s.Journals {
-		if !seenCreditJournals[id] {
-			return fmt.Errorf("%w: journal %d missing credit", ErrInvalidState, id)
+	for id, journal := range s.Journals {
+		if journal.SourceType == wal.JournalSimulatedCredit {
+			if !seenCreditJournals[id] {
+				return fmt.Errorf("%w: simulated credit journal %d missing credit", ErrInvalidState, id)
+			}
+		} else if seenCreditJournals[id] {
+			return fmt.Errorf("%w: non-simulated journal %d has credit", ErrInvalidState, id)
 		}
 	}
+	if err := validateReservationLedger(s); err != nil {
+		return err
+	}
 
+	journals := make([]Journal, 0, len(s.Journals))
+	for _, journal := range s.Journals {
+		journals = append(journals, journal)
+	}
+	sort.Slice(journals, func(i, j int) bool {
+		if journals[i].EventSequence != journals[j].EventSequence {
+			return journals[i].EventSequence < journals[j].EventSequence
+		}
+		return journals[i].JournalID < journals[j].JournalID
+	})
 	expectedUser := make(map[BalanceKey]Balance)
 	expectedSystem := make(map[SystemBalanceKey]SystemBalance)
-	for _, journal := range s.Journals {
+	for _, journal := range journals {
 		if err := projectJournal(journal, s.Accounts, s.Assets, expectedUser, expectedSystem); err != nil {
 			return fmt.Errorf("%w: journal %d projection: %v", ErrInvalidState, journal.JournalID, err)
 		}
@@ -259,6 +297,9 @@ func (s *StateStore) validateLedgerInvariants() error {
 	}
 	if !maps.Equal(s.SystemBalances, expectedSystem) {
 		return fmt.Errorf("%w: system balances do not match journals", ErrInvalidState)
+	}
+	if err := validateReservedBalance(s.Reservations, s.Balances); err != nil {
+		return err
 	}
 	return nil
 }

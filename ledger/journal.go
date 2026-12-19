@@ -112,20 +112,36 @@ func validateJournalFields(journal Journal) error {
 	if journal.JournalID == 0 {
 		return fmt.Errorf("%w: journalId must be >=1", ErrInvalidJournal)
 	}
-	if journal.SourceType != wal.JournalSimulatedCredit {
-		return fmt.Errorf("%w: unsupported journal source type %q", ErrInvalidJournal, journal.SourceType)
-	}
 	if journal.SourceID == 0 {
 		return fmt.Errorf("%w: sourceId must be >=1", ErrInvalidJournal)
-	}
-	if journal.SourceOrdinal != 1 {
-		return fmt.Errorf("%w: simulated credit sourceOrdinal must be 1", ErrInvalidJournal)
 	}
 	if !validAssetID(journal.AssetID) {
 		return fmt.Errorf("%w: assetId %q", ErrInvalidJournal, journal.AssetID)
 	}
-	if journal.ReservationID != 0 {
-		return fmt.Errorf("%w: simulated credit reservationId must be 0", ErrInvalidJournal)
+	switch journal.SourceType {
+	case wal.JournalSimulatedCredit:
+		if journal.SourceOrdinal != 1 {
+			return fmt.Errorf("%w: simulated credit sourceOrdinal must be 1", ErrInvalidJournal)
+		}
+		if journal.ReservationID != 0 {
+			return fmt.Errorf("%w: simulated credit reservationId must be 0", ErrInvalidJournal)
+		}
+	case wal.JournalOrderFunding:
+		if journal.SourceOrdinal != 1 {
+			return fmt.Errorf("%w: order funding sourceOrdinal must be 1", ErrInvalidJournal)
+		}
+		if journal.ReservationID == 0 {
+			return fmt.Errorf("%w: order funding reservationId must be >=1", ErrInvalidJournal)
+		}
+	case wal.JournalTradeSettlement, wal.JournalOrderCancellation:
+		if journal.SourceOrdinal == 0 {
+			return fmt.Errorf("%w: sourceOrdinal must be >=1", ErrInvalidJournal)
+		}
+		if journal.ReservationID == 0 {
+			return fmt.Errorf("%w: reservationId must be >=1", ErrInvalidJournal)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported journal source type %q", ErrInvalidJournal, journal.SourceType)
 	}
 	if journal.EventSequence == 0 || journal.CommandSequence == 0 {
 		return fmt.Errorf("%w: event/command sequence must be >=1", ErrInvalidJournal)
@@ -248,6 +264,9 @@ func projectUserAmount(current int64, direction wal.Direction, amount int64) (in
 func validateSimulatedCreditJournal(journal Journal, credit Credit, accounts map[uint64]Account) error {
 	if err := validateJournalFields(journal); err != nil {
 		return err
+	}
+	if journal.SourceType != wal.JournalSimulatedCredit || credit.SourceType != wal.JournalSimulatedCredit {
+		return fmt.Errorf("%w: simulated credit journal source", ErrInvalidJournal)
 	}
 	if journal.JournalID != credit.JournalID ||
 		journal.SourceType != credit.SourceType ||

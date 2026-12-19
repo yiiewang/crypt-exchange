@@ -357,7 +357,7 @@ func TestApplyBatchValidationErrors(t *testing.T) {
 		{"idempotency_range_mismatch", func(b *wal.EventBatch) { b.IdempotencyResult.EventSequenceEnd = 2 }, ErrInvalidBatch},
 		{"scope_market", func(b *wal.EventBatch) { b.Events[0].Data.Scope = wal.ScopeMarket }, ErrInvalidBatch},
 		{"market_nonempty", func(b *wal.EventBatch) { b.Events[0].Data.Market = "ETH" }, ErrInvalidBatch},
-		{"unsupported_command", func(b *wal.EventBatch) { b.CommandType = wal.CommandPlaceLimit }, ErrUnsupportedCommand},
+		{"unsupported_command", func(b *wal.EventBatch) { b.CommandType = wal.CommandType("UNKNOWN") }, ErrUnsupportedCommand},
 		{"command_event_mismatch", func(b *wal.EventBatch) {
 			b.CommandType = wal.CommandCreateAsset
 		}, ErrInvalidBatch},
@@ -620,6 +620,273 @@ func TestApplyBatchSimulatedCreditRejectsDuplicates(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestApplyReservationCreatedRejectsInvalid(t *testing.T) {
+	cases := []struct {
+		name   string
+		want   error
+		mutate func(*testing.T, *StateStore, *wal.EventBatch, *wal.ReservationCreatedPayload, *wal.JournalPostedPayload)
+	}{
+		{"account_frozen", ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			a := s.Accounts[1]
+			a.Status = wal.AccountFrozen
+			s.Accounts[1] = a
+		}},
+		{"asset_disabled", ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			a := s.Assets["BTC"]
+			a.Status = wal.AssetDisabled
+			s.Assets["BTC"] = a
+		}},
+		{"account_missing", ErrAccountNotFound, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.AccountID = 99
+		}},
+		{"account_system", ErrInvalidTransition, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.AccountID = 2
+		}},
+		{"asset_missing", ErrAssetNotFound, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.AssetID = "ETH"
+		}},
+		{"remaining_mismatch", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.RemainingAmount = 299
+		}},
+		{"version_not_one", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.Version = 2
+		}},
+		{"status_closed", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.Status = wal.ReservationClosed
+		}},
+		{"funding_journal_id_mismatch", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			c.FundingJournalID = 21
+		}},
+		{"journal_source_type", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.SourceType = wal.JournalOrderCancellation
+		}},
+		{"journal_source_id", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.SourceID = 701
+		}},
+		{"journal_ordinal", ErrInvalidJournal, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.SourceOrdinal = 2
+		}},
+		{"journal_reservation_mismatch", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.ReservationID = 2
+		}},
+		{"posting_amount", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].Amount = 250
+			j.Postings[1].Amount = 250
+		}},
+		{"posting_direction_swap", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].Direction = wal.DirectionCredit
+			j.Postings[1].Direction = wal.DirectionDebit
+		}},
+		{"posting_account", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].AccountID = 3
+			j.Postings[1].AccountID = 3
+		}},
+		{"command_cancel", ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			b.CommandType = wal.CommandCancel
+		}},
+		{"scope_market_required", ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			findBatchEvent(b, wal.EventReservationCreated).Data.Scope = wal.ScopeGlobal
+		}},
+		{"market_mismatch", ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			findBatchEvent(b, wal.EventJournalPosted).Data.Market = "ETHUSDT"
+		}},
+		{"changes_missing", ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges = []wal.AccountVersionChange{}
+		}},
+		{"changes_wrong_sequence", ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges[0].NewSequence = 4
+		}},
+		{"event_sequence_gap", ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationCreatedPayload, j *wal.JournalPostedPayload) {
+			b.Events[1].Data.EventSequence = 9
+			b.IdempotencyResult.EventSequenceEnd = 9
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := setupReservationState(t)
+			payload := fundingReservationPayload(1, 1, 700, "BTC", 300, 20)
+			journal := fundingJournalPayload(700, 1, 1, "BTC", 300, 20)
+			batch := makeReservationEventBatch(7, wal.CommandPlaceLimit, wal.EventReservationCreated,
+				payload, journal, []wal.AccountVersionChange{{AccountID: 1, ExpectedSequence: 2, NewSequence: 3}}, false)
+			tc.mutate(t, state, &batch, payload, journal)
+			if _, err := ApplyBatch(state, batch, 7); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if len(state.Reservations) != 0 || len(state.ReservationEntries) != 0 || state.Balances[BalanceKey{AccountID: 1, AssetID: "BTC"}].Available != 1000 {
+				t.Fatal("failed ApplyBatch mutated current state")
+			}
+		})
+	}
+}
+
+func TestApplyReservationCreatedRejectsDuplicates(t *testing.T) {
+	base := setupReservationState(t)
+	payload := fundingReservationPayload(1, 1, 700, "BTC", 300, 20)
+	journal := fundingJournalPayload(700, 1, 1, "BTC", 300, 20)
+	batch := makeReservationEventBatch(7, wal.CommandPlaceLimit, wal.EventReservationCreated,
+		payload, journal, []wal.AccountVersionChange{{AccountID: 1, ExpectedSequence: 2, NewSequence: 3}}, false)
+	applied := mustApplyForTest(t, base, batch, 7)
+
+	cases := []struct {
+		name      string
+		resID     uint64
+		orderID   uint64
+		journalID uint64
+		want      error
+	}{
+		{"duplicate_reservation", 1, 701, 21, ErrInvalidReservation},
+		{"duplicate_journal", 2, 701, 20, ErrDuplicateJournal},
+		{"duplicate_source", 2, 700, 21, ErrDuplicateSource},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := fundingReservationPayload(tc.resID, 1, tc.orderID, "BTC", 100, tc.journalID)
+			j := fundingJournalPayload(tc.orderID, tc.resID, 1, "BTC", 100, tc.journalID)
+			b := makeReservationEventBatch(8, wal.CommandPlaceLimit, wal.EventReservationCreated,
+				p, j, []wal.AccountVersionChange{{AccountID: 1, ExpectedSequence: 3, NewSequence: 4}}, false)
+			if _, err := ApplyBatch(applied, b, 8); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyReservationMutationRejectsInvalid(t *testing.T) {
+	cases := []struct {
+		name   string
+		want   error
+		mutate func(*testing.T, *StateStore, *wal.EventBatch, *wal.ReservationConsumedPayload, *wal.JournalPostedPayload)
+	}{
+		{"reservation_missing", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.ReservationID = 99
+			j.ReservationID = 99
+		}},
+		{"before_mismatch", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.RemainingBefore = 299
+		}},
+		{"after_mismatch", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.RemainingAfter = 201
+		}},
+		{"amount_exceeds", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.Amount = 301
+			c.RemainingAfter = 0
+		}},
+		{"consumed_source_type", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.SourceType = wal.ReservationOrderCancellation
+			c.Reason = wal.ReservationReasonOrderCancellation
+		}},
+		{"consumed_reason", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			c.Reason = wal.ReservationReasonPriceImprovement
+		}},
+		{"journal_source_id", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			j.SourceID = 556
+		}},
+		{"journal_reservation", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			j.ReservationID = 2
+		}},
+		{"trade_missing_reserved_debit", ErrInvalidReservation, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			j.Postings[0].LedgerAccountCode = wal.LedgerUserAvailable
+			j.Postings[0].Direction = wal.DirectionDebit
+		}},
+		{"changes_missing", ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges = []wal.AccountVersionChange{}
+		}},
+		{"changes_wrong_sequence", ErrAccountVersionMismatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			b.AccountVersionChanges[0].NewSequence = 5
+		}},
+		{"command_cancel", ErrInvalidBatch, func(t *testing.T, s *StateStore, b *wal.EventBatch, c *wal.ReservationConsumedPayload, j *wal.JournalPostedPayload) {
+			b.CommandType = wal.CommandCancel
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := fundedReservationState(t)
+			payload := &wal.ReservationConsumedPayload{
+				ReservationID:   1,
+				SourceType:      wal.ReservationTradeSettlement,
+				SourceID:        555,
+				SourceOrdinal:   1,
+				Amount:          100,
+				RemainingBefore: 300,
+				RemainingAfter:  200,
+				JournalID:       30,
+				Reason:          wal.ReservationReasonTradeSettlement,
+			}
+			journal := reservationMutationJournal(0, 1, 1, 3, "BTC", wal.JournalTradeSettlement, 555, 1, 100, 30)
+			batch := makeReservationEventBatch(8, wal.CommandPlaceLimit, wal.EventReservationConsumed,
+				payload, journal, []wal.AccountVersionChange{
+					{AccountID: 1, ExpectedSequence: 3, NewSequence: 4},
+					{AccountID: 3, ExpectedSequence: 1, NewSequence: 2},
+				}, false)
+			tc.mutate(t, state, &batch, payload, journal)
+			if _, err := ApplyBatch(state, batch, 8); !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			if state.Reservations[1].RemainingAmount != 300 || state.Reservations[1].Version != 1 ||
+				len(state.ReservationEntries) != 1 {
+				t.Fatal("failed ApplyBatch mutated current reservation state")
+			}
+		})
+	}
+}
+
+func TestApplyReservationMutationRejectsClosed(t *testing.T) {
+	state := fundedReservationState(t)
+	cancelJournal := reservationMutationJournal(700, 1, 1, 1, "BTC", wal.JournalOrderCancellation, 700, 1, 300, 30)
+	cancelPayload := &wal.ReservationReleasedPayload{
+		ReservationID: 1, SourceType: wal.ReservationOrderCancellation, SourceID: 700,
+		SourceOrdinal: 1, Amount: 300, RemainingBefore: 300, RemainingAfter: 0,
+		JournalID: 30, Reason: wal.ReservationReasonOrderCancellation,
+	}
+	cancelBatch := makeReservationEventBatch(8, wal.CommandCancel, wal.EventReservationReleased,
+		cancelPayload, cancelJournal, []wal.AccountVersionChange{{AccountID: 1, ExpectedSequence: 3, NewSequence: 4}}, false)
+	closed := mustApplyForTest(t, state, cancelBatch, 8)
+
+	journal := reservationMutationJournal(0, 1, 1, 3, "BTC", wal.JournalTradeSettlement, 556, 1, 1, 31)
+	payload := &wal.ReservationConsumedPayload{
+		ReservationID: 1, SourceType: wal.ReservationTradeSettlement, SourceID: 556,
+		SourceOrdinal: 1, Amount: 1, RemainingBefore: 0, RemainingAfter: 0,
+		JournalID: 31, Reason: wal.ReservationReasonTradeSettlement,
+	}
+	batch := makeReservationEventBatch(9, wal.CommandPlaceLimit, wal.EventReservationConsumed,
+		payload, journal, []wal.AccountVersionChange{{AccountID: 1, ExpectedSequence: 4, NewSequence: 5}, {AccountID: 3, ExpectedSequence: 1, NewSequence: 2}}, false)
+	if _, err := ApplyBatch(closed, batch, 9); !errors.Is(err, ErrInvalidReservation) {
+		t.Fatalf("closed reservation error = %v, want %v", err, ErrInvalidReservation)
+	}
+}
+
+func TestApplyReservationMutationRejectsDuplicateSource(t *testing.T) {
+	state := fundedReservationState(t)
+	firstJournal := reservationMutationJournal(0, 1, 1, 3, "BTC", wal.JournalTradeSettlement, 555, 1, 100, 30)
+	firstPayload := &wal.ReservationConsumedPayload{
+		ReservationID: 1, SourceType: wal.ReservationTradeSettlement, SourceID: 555,
+		SourceOrdinal: 1, Amount: 100, RemainingBefore: 300, RemainingAfter: 200,
+		JournalID: 30, Reason: wal.ReservationReasonTradeSettlement,
+	}
+	first := makeReservationEventBatch(8, wal.CommandPlaceLimit, wal.EventReservationConsumed,
+		firstPayload, firstJournal, []wal.AccountVersionChange{
+			{AccountID: 1, ExpectedSequence: 3, NewSequence: 4},
+			{AccountID: 3, ExpectedSequence: 1, NewSequence: 2},
+		}, false)
+	state = mustApplyForTest(t, state, first, 8)
+
+	// Same entry source key, new journal id/source ordinal.
+	journal := reservationMutationJournal(0, 1, 1, 3, "BTC", wal.JournalTradeSettlement, 555, 2, 50, 31)
+	payload := &wal.ReservationConsumedPayload{
+		ReservationID: 1, SourceType: wal.ReservationTradeSettlement, SourceID: 555,
+		SourceOrdinal: 1, Amount: 50, RemainingBefore: 200, RemainingAfter: 150,
+		JournalID: 31, Reason: wal.ReservationReasonTradeSettlement,
+	}
+	batch := makeReservationEventBatch(9, wal.CommandPlaceLimit, wal.EventReservationConsumed,
+		payload, journal, []wal.AccountVersionChange{
+			{AccountID: 1, ExpectedSequence: 4, NewSequence: 5},
+			{AccountID: 3, ExpectedSequence: 2, NewSequence: 3},
+		}, false)
+	if _, err := ApplyBatch(state, batch, 9); !errors.Is(err, ErrInvalidReservation) {
+		t.Fatalf("duplicate source error = %v, want %v", err, ErrInvalidReservation)
 	}
 }
 

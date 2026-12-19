@@ -31,12 +31,16 @@ func TestNewStateStoreAndClone(t *testing.T) {
 	state := NewStateStore()
 	if state.Accounts == nil || state.Assets == nil || state.Balances == nil ||
 		state.SystemBalances == nil || state.Journals == nil ||
-		state.JournalSources == nil || state.Credits == nil {
+		state.JournalSources == nil || state.Credits == nil ||
+		state.Reservations == nil || state.ReservationEntries == nil ||
+		state.ReservationEntrySources == nil {
 		t.Fatal("NewStateStore returned nil map")
 	}
 	if len(state.Accounts) != 0 || len(state.Assets) != 0 || len(state.Balances) != 0 ||
 		len(state.SystemBalances) != 0 || len(state.Journals) != 0 ||
-		len(state.JournalSources) != 0 || len(state.Credits) != 0 {
+		len(state.JournalSources) != 0 || len(state.Credits) != 0 ||
+		len(state.Reservations) != 0 || len(state.ReservationEntries) != 0 ||
+		len(state.ReservationEntrySources) != 0 {
 		t.Fatal("NewStateStore returned non-empty state")
 	}
 	if state.Control != (SystemControl{}) {
@@ -87,6 +91,9 @@ func TestValidateInvariantsRejectsInvalidState(t *testing.T) {
 		{"nil_journals", func(s *StateStore) { s.Journals = nil }},
 		{"nil_journal_sources", func(s *StateStore) { s.JournalSources = nil }},
 		{"nil_credits", func(s *StateStore) { s.Credits = nil }},
+		{"nil_reservations", func(s *StateStore) { s.Reservations = nil }},
+		{"nil_reservation_entries", func(s *StateStore) { s.ReservationEntries = nil }},
+		{"nil_reservation_entry_sources", func(s *StateStore) { s.ReservationEntrySources = nil }},
 		{"balance_without_journal", func(s *StateStore) {
 			s.Balances[BalanceKey{AccountID: 1, AssetID: "BTC"}] = Balance{Available: 1}
 		}},

@@ -16,7 +16,7 @@
 | 当前仓库根目录 | `/data/workspace/tmp/crypt-exchange` |
 | 当前主开发分支 | `dev` |
 | Stage 3 设计分支 | `stage3-design`，当前检出分支 |
-| 当前开发阶段 | Stage 3.1/3.2/3.3 已本地提交（`fa1a947`/`d4187e4`/本轮，未 Push）并经用户最终验收闭合（2026-12-19）；Stage 3.4 待设计；在线 `commitBatch` 未切换 |
+| 当前开发阶段 | Stage 3.1/3.2/3.3/3.4 已本地提交（`fa1a947`/`d4187e4`/`8ab1476`/本轮，未 Push）并经用户最终验收闭合（2026-12-19）；Stage 3.5 待设计；在线 `commitBatch` 未切换 |
 | 项目性质 | 学习、研究、演示交易基础设施 |
 | 最终目标 | 构建可验证、可恢复、具备工程说服力的 Go 交易系统 |
 
@@ -115,14 +115,14 @@ ApplyBatch
 5. `docs/STAGE3_TEST_PLAN.md`
 6. `docs/STAGE3_FINAL_ARCHITECTURE_REVIEW.md`
 
-现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2 与 Stage 3.3 首版已按规格实施并经用户最终验收闭合（2026-12-19）；其余 Stage 3 目标仍为设计态；实际状态以 `docs/IMPLEMENTATION_STATUS.md` 为准。
+现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2、Stage 3.3 与 Stage 3.4 首版已按规格实施并经用户最终验收闭合（2026-12-19）；其余 Stage 3 目标仍为设计态；实际状态以 `docs/IMPLEMENTATION_STATUS.md` 为准。
 
 ### 5.3 后续路线建议（历史建议，不代表已授权）
 
 1. Stage 3.1 — Domain / Schema / WAL：单一 schema DTO、严格 Codec、WAL 原子写入能力；已按 §3.4 调整范围完成并经用户最终验收闭合（payload DTO、`AssetID` 校验已修正；旧在线路径为过渡例外），已本地 Commit `fa1a947`、未 Push，在线 Engine 接入与过渡例外移除待后续授权。
 2. Stage 3.2 — Account / Asset / Balance：首版实现完成（`ledger` 包：Account/Asset/SystemControl/ApplyBatch），已本地提交 `d4187e4`、未 Push，并经用户最终验收（2026-12-19）闭合；Balance 空投影，Journal/Posting 与余额派生留 3.3。
-3. Stage 3.3 — Journal / Ledger：首版实现完成（`ledger` 包：Journal/Posting/Credit、模拟入账 Batch、用户/系统余额投影），已本地提交（本轮）、未 Push，并经用户最终验收（2026-12-19）闭合。
-4. Stage 3.4 — Reservation：待规划。
+3. Stage 3.3 — Journal / Ledger：首版实现完成（`ledger` 包：Journal/Posting/Credit、模拟入账 Batch、用户/系统余额投影），已本地提交 `8ab1476`、未 Push，并经用户最终验收（2026-12-19）闭合。
+4. Stage 3.4 — Reservation：首版实现完成（`ledger` 包：Reservation/ReservationEntry、Funding/Cancel 模板、Consumed/Released/Cancel、`Balance.Reserved` 汇总），已本地提交（本轮）、未 Push，并经用户最终验收（2026-12-19）闭合。
 5. Stage 3.5 — Funded Order / Settlement：待规划。
 6. Stage 3.6 — Recovery / Integration：恢复与集成能力待规划；无迁移目标。
 
@@ -192,10 +192,10 @@ ApplyBatch
 
 ## 10. 当前已知上下文
 
-- 当前分支为 `stage3-design`，本轮提交后本地 HEAD 领先 `origin/stage3-design` 5 个提交；Stage 3.3 已验收闭合并随本轮提交，Stage 3.4 待设计。
+- 当前分支为 `stage3-design`，本轮提交后本地 HEAD 领先 `origin/stage3-design` 6 个提交；Stage 3.4 已验收闭合并随本轮提交，Stage 3.5 待设计。
 - Stage 3.1 已由 `fa1a947` 本地提交并经用户最终验收（2026-12-19）闭合；payload DTO 与 `AssetID` 校验已修正，旧 Append/旧 Codec 按 §3.4 登记为过渡例外。
 - Stage 3.2 首版实现新增 `ledger` 包：Account/Asset/SystemControl、Clone/不变量与 `ApplyBatch`；Balance 仍为空投影；未修改 `domain`/`engine`/`wal`；已本地提交 `d4187e4`、未 Push，并经用户最终验收（2026-12-19）闭合。
-- 全量测试、race、vet 与 `git diff --check` 已实际通过，`ledger` 覆盖率 83.7%；Stage 3.3 首版实现完成并已由用户最终验收（2026-12-19）闭合、随本轮本地提交；在线 `commitBatch` 切换未做（规格明确排除），Reservation/Entry、其他来源 Journal、订单/结算/Snapshot 资金状态/Migration 仍未完成。
+- 全量测试、race、vet 与 `git diff --check` 已实际通过，`ledger` 覆盖率 79.9%；Stage 3.3 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `8ab1476`；Stage 3.4 首版实现完成并已由用户最终验收（2026-12-19）闭合、随本轮本地提交；在线 `commitBatch` 切换未做（规格明确排除），订单/成交/完整 SettlementGroup 与 Snapshot 资金状态/Migration 仍未完成。
 - `docs/STAGE3_MIGRATION_DESIGN.md`、`docs/STAGE3_1_IMPLEMENTATION_REPORT.md`、`docs/STAGE3_1_SPEC_CLOSURE_REPORT.md` 均为历史归档，不是现行契约或验收证据。
 - `docs/IMPLEMENTATION_STATUS.md` 记录当前代码、测试和工作区真实状态；`docs/ARCHITECTURE_DECISIONS.md` 记录现行决策。
 - `README.md` 仍为早期项目描述，与当前架构不一致；修正需要单独授权。
