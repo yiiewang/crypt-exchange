@@ -40,7 +40,7 @@
 | 7 | `gofmt -l <全部 P6 白名单测试文件>` | 0 | 无输出（26 个白名单测试文件遍历；P6 改动文件全部格式正确） |
 | 8 | `go test -cover -count=1 ./...` | 0 | `root 87.4%; domain 68.5%; engine 78.7%; ledger 77.9%; matching 87.2%; wal 76.8% of statements`（观察值，非门槛） |
 | 9 | `go test -count=1 -v ./wal/ -run 'TestStage36FZ'` | 0 | 6 个目标测试 PASS（含子测试），`ok .../wal 0.110s` |
-| 10 | `go test -count=1 -v ./ledger/ -run 'TestStage36FZ\|TestStage36PlacementSeqInvariant\|TestStage36SettlementTradeOrderbookCrossInvariant'` | 0 | 18 个 FZ/不变量目标测试 PASS（含子测试），`ok .../ledger 0.071s` |
+| 10 | `go test -count=1 -v ./ledger/ -run 'TestStage36FZ\|TestStage36PlacementSeqInvariant\|TestStage36SettlementTradeOrderbookCrossInvariant'` | 0 | 17 个顶层 FZ/不变量目标测试 PASS（15 个 FZ 目标函数 + 2 个 §9.3 不变量；含子测试），`ok .../ledger 0.071s` |
 | 11 | `go test -count=1 -v ./engine/ -run 'TestStage36FZ\|TestStage36FixedSeedModelReference\|TestStage36SubprocessSIGKILL\|TestStage36PlacementSeqInvariant'` | 0 | 9 个目标/专项测试 PASS（含子测试），`ok .../engine 0.844s` |
 | 12 | `go test -count=1 -v ./matching/ -run 'TestStage36PlanManagementCommands\|TestStage36SimulatedCreditPlannerDeterministicSystemAccount\|TestStage36ManagementPlanRejectsNegativeCreatedAt\|TestStage36CreateAssetRejectsInvalidAssetID'` | 0 | 4 个 Planner 支撑测试 PASS（含子测试），`ok .../matching 0.016s` |
 | 13 | `go test -count=1 -v ./... -run 'TestStage36\|TestHTTP\|TestStage236'` | 0 | `root 1.160s; domain 0.004s; engine 3.365s; ledger 0.175s; matching 0.035s; wal 0.112s` 全部 `ok`；所有匹配测试 PASS，无 FAIL/SKIP |
@@ -70,7 +70,7 @@
 | FZ-04 | `TestStage36FZ04ResultUnionValidation`（`ledger/batch_validation_test.go`） | #L | `--- PASS ... (0.01s)`；9 个命令基线子测试 PASS | 7 管理命令 + 2 订单基线：ResultKind 唯一分支、管理结果/ORDER 字段缺省或多余拒绝、ManagementResult 值/事件不匹配、ORDER OrderID/MatchesSummary 不匹配拒绝且当前状态不变 | Apply 字段/Union/事件匹配校验 | DEC-09 同上 |
 | FZ-04 | `TestStage36FZ04ResultSequenceHashMatch`（`ledger/batch_validation_test.go`） | #L | `--- PASS ... (0.01s)`；9 命令 × 11 篡改子测试 PASS | WAL/Command/Event 序列范围、RequestHash 非零、CreatedAt、ExecutionStatus、ResponseSummary、Retention/Expires、Key 匹配校验；不匹配拒绝且状态不变 | Apply 序号/Hash/时间/保留校验 | DEC-09 同上 |
 | FZ-04 | `TestStage36FZ04ResultSequenceHashMatch`（`wal/codec_test.go`） | #W | `--- PASS ... (0.01s)`；8 ResultKind + 编码/解码拒绝子测试 PASS | 8 类 ResultKind Union 分支严格 round-trip；WAL/Command 序号与 RequestHash 保留；序号/Scope/ResultKind 不匹配与注入非适用分支字段编码/解码拒绝 | 严格 Codec 编码/解码拒绝 | DEC-09 同上 |
-| FZ-05 | `TestStage36FZ05EnvelopeScopeIsolation`（`ledger/batch_validation_test.go`） | #L | `--- PASS ... (0.00s)`；3 组子测试 PASS | 管理/模拟入账要求 GLOBAL+market=""；账户/资金/管理/入账事件误用 MARKET 拒绝；订单事件要求 MARKET+市场已配置，使用 GLOBAL/空市场/混合市场/未知市场拒绝且状态不变；合法 GLOBAL 与 MARKET 基线成功 | Apply Scope 校验（真实纯函数） | DEC-09 同上 |
+| FZ-05 | `TestStage36FZ05EnvelopeScopeIsolation`（`ledger/batch_validation_test.go`） | #L | `--- PASS ... (0.00s)`；4 组子测试 PASS | 管理/模拟入账/资金模式（PREPARE_FUNDS_MODE、ACTIVATE_FUNDS_TRADING）要求 GLOBAL+market=""；管理/入账/资金模式事件误用 MARKET 拒绝；订单事件要求 MARKET+市场已配置，使用 GLOBAL/空市场/混合市场/未知市场拒绝且状态不变；合法 GLOBAL 与 MARKET 基线成功 | Apply Scope 校验（真实纯函数） | DEC-09 同上 |
 | FZ-05 | `TestStage36FZ05IdempotencyScopeIndependent`（`engine/execution_test.go`） | #E | `--- PASS ... (0.04s)` | 同 ClientID/Key 在 `PLACE_LIMIT` 与 `CREATE_ACCOUNT` 下独立记录、独立 WALSequence、分别重放原结果；Envelope Scope 与幂等 Scope 互不推断 | Engine 真实提交/Index 持久化 | DEC-09 同上 |
 | FZ-06 | `TestStage36FZ06SimulatedCreditNoReservation`（`ledger/apply_test.go`） | #L | `--- PASS ... (0.00s)` | 成功批次仅 Credit+Journal：Journal.ReservationID=0、SourceType=SIMULATED_CREDIT、双笔借贷平衡（SYSTEM EXTERNAL_CLEARING ↔ USER USER_AVAILABLE）、CreditID=SourceID、SourceOrdinal=1、无 Reservation/ReservationEntry/Order/Trade；余额与账户序列/不变量通过 | Apply 资金/Reservation 校验 | DEC-09 同上 |
 | FZ-06 | `TestStage36FZ06RejectForgedReservationEntry`（`ledger/apply_test.go`） | #L | `--- PASS ... (0.00s)`；11 子测试 PASS | 伪造 ReservationCreated/Consumed 事件、额外 Journal、Journal ReservationID 非零、Credit/Journal SourceType 混用、SourceID/Ordinal/JournalID 非法、错误 Posting 模板与账户类型均拒绝且状态不变 | Apply 资金/Reservation 校验 | DEC-09 同上 |
@@ -81,7 +81,7 @@
 | FZ-08 | `TestStage36FZ08ZeroValuePreservation`（`ledger/order_test.go`） | #L | `--- PASS ... (0.02s)`；5 子测试 PASS | 真实撮合零费用成交保留 Settlement 零值；所有 Journal Posting/Entry 金额>0；CXS3 Snapshot payload 显式包含 `"buyerReleasedQuote":0`/`"sellerBaseReleased":0`，Decode round-trip 深相等；null/缺失/负数/非零篡改拒绝 | Apply + CXS3 Snapshot 编解码（真实 Encode/Decode） | DEC-09 同上 |
 | FZ-08 | `TestStage36FZ08RejectZeroPostingEntryMutation`（`ledger/apply_test.go`） | #L | `--- PASS ... (0.00s)`；6 子测试（含 8 字段用例）PASS | 零 Funding/SimulatedCredit/Cancel Posting、零 ReservationConsumed/Released Entry 金额拒绝且状态不变；Entry 零 amount/journalId/sequence/sourceId/ordinal、空/未知 MutationType 拒绝；Journal 零 Posting 拒绝 | Apply 校验 + 包内字段验证器 | DEC-09 同上 |
 | FZ-09 | `TestStage36FZ09FundedOrderFieldsFrozen`（`ledger/order_test.go`） | #L | `--- PASS ... (0.02s)`；39 子测试 PASS | OrderAccepted（AccountID/ReservationID/Side/Type/Price/OriginalSize/Version）、ReservationCreated（Account/Order/Reservation/Status/Version/Consumed/Released）、OrderOpened（OrderID/ClientOrderID/Account/Reservation/Side/Price/Remaining/Version/PlacementSeq）、TradeExecuted（Side/Price/Quantity）、PartiallyFilled/Filled（FillSize/Account/Version）、TradeSettled（Buyer/Seller/Reservation/BaseAmount/SellerBaseReleased）、ReservationConsumed（RemainingAfter）、OrderCanceled（OrderID/Account/Reservation/CanceledSize/Version）逐项篡改拒绝且状态不变 | Apply 订单/结算冻结字段校验 | DEC-09 同上 |
-| FZ-09 | `TestStage36FZ09RejectedOrderNoFundingFacts`（`ledger/order_test.go`） | #L | `--- PASS ... (0.00s)`；8 子测试 PASS | OrderRejected 仅消费 OrderID：ReservationID=0/Price=0/Version=1/PlacementSeq=0；无 Reservation/Entry/Journal/Credit/余额/进簿；伪造 Reservation/Journal 事件与非零字段、非法 Reason 拒绝且状态不变 | Apply 订单/资金事实校验 | DEC-09 同上 |
+| FZ-09 | `TestStage36FZ09RejectedOrderNoFundingFacts`（`ledger/order_test.go`） | #L | `--- PASS ... (0.00s)`；7 个 t.Run 子测试 PASS | OrderRejected 仅消费 OrderID：ReservationID=0/Price=0/Version=1/PlacementSeq=0；无 Reservation/Entry/Journal/Credit/余额/进簿；伪造 Reservation/Journal 事件与非零字段、非法 Reason 拒绝且状态不变 | Apply 订单/资金事实校验 | DEC-09 同上 |
 | FZ-10 | `TestStage36FZ10AppendExpectedConcurrentSingleWinner`（`wal/append_expected_test.go`） | #W | `--- PASS ... (0.01s)` | 24 goroutine channel barrier 并发同 expected：1 成功，其余 `ErrSequence*`；seq=1/records=1/NextSequence=2；文件字节大小为单帧；ReadAllRecords 与严格重开读回唯一 Batch | 并发单写者（WAL 锁内）；goroutine barrier；非真实断电 | DEC-09 同上 |
 | FZ-10 | `TestStage36FZ10FailedAppendNoPublish`（`engine/execution_test.go`） | #E | `--- PASS ... (0.03s)` | `instrumentedWAL.failAppend` 注入 Append 失败：返回 `ErrEngineFailed`/`ErrInternalState`、fail-stop、不发布状态、后续写不再 Append、GetBook 只读可用；错误分类不误当业务拒绝 | `instrumentedWAL` 接口级/函数级故障注入 | DEC-09 同上 |
 | FZ-10 | `TestStage36FZ10PublishSameCandidate`（`engine/execution_test.go`） | #E | `--- PASS ... (0.03s)` | 发布指针 `eng.state.Load() == ApplyBatch` 返回的 Candidate；发布前后 `EncodeSnapshotPayload` 字节一致；旧状态未被原地修改；存在真实 WAL Append | Engine `applyFn` 捕获（函数级注入）+ 真实 WAL 持久化 | DEC-09 同上 |
@@ -98,7 +98,7 @@
 | V2 §9.3 专项 | 本轮执行/落位 | 结果与断言摘要 |
 |---|---|---|
 | `TestStage36PlacementSeqInvariant` | 新增于 `ledger/order_test.go`，命令 #L | PASS：Genesis=0；首次/第二次 OrderOpened 仅+1 且 `placementSeq=prev+1`；管理/撤单/拒绝不递增；越界 placementSeq 拒绝状态不变；篡改 LastPlacementSeq/Order.PlacementSeq 被 `validateInvariants` 拒绝 |
-| `TestStage36SettlementTradeOrderbookCrossInvariant` | 新增于 `ledger/settlement_test.go`，命令 #L | PASS：Trade/SettlementGroup/Buyer/Seller/Reservation/Asset/金额闭合、Quote/Base Journal 存在与借贷平衡、Orderbook 价格档/FIFO/总量正例；25 项篡改（Settlement/Journal/Orderbook）均 `ErrInvalidState` |
+| `TestStage36SettlementTradeOrderbookCrossInvariant` | 新增于 `ledger/settlement_test.go`，命令 #L | PASS：Trade/SettlementGroup/Buyer/Seller/Reservation/Asset/金额闭合、Quote/Base Journal 存在与借贷平衡、Orderbook 价格档/FIFO/总量正例；26 项篡改（Settlement/Journal/Orderbook）均 `ErrInvalidState` |
 | `TestStage36SnapshotReplayRecomputeConsistency` | 既有 `engine/recovery_test.go`（#ALL 通过） | PASS：Snapshot+增量与 Full Replay 完整 StateStore/Index/Cursors/Orderbooks 深相等与 payload 字节一致 |
 | `TestStage36FixedSeedModelReference` | 新增于 `engine/execution_test.go`，命令 #E | PASS：固定 seed=20261224 生成 48 步管理/入账/限价/市价/撤单/查询序列；测试内独立 Reference 从 WAL records 重建（不复用生产 Planner/Apply helper），逐字段比较 Accounts/Assets/Balances/SystemBalances/Journals/Sources/Credits/Reservations/Entries/Sources/Orders/Trades/LastPlacementSeq/Control/Cursors/IdempotencyIndex/Orderbooks/Markets/MaxEntries；独立 RequestHash/ConfigHash 向量与 DEC-10 SYSTEM 最小 ACTIVE 账户复算；失败输出 seed+操作序列 |
 | Engine 提交/幂等运行时专项（`TestStage36IdempotencyReplayNoWAL`～`TestStage36ApplyBeforeWAL` 等） | 既有 `engine/execution_test.go`、`engine/recovery_test.go`（#ALL 通过） | PASS；`TestStage36FailStopAfterWALFailure` 由 `TestStage36FZ10FailedAppendNoPublish`+`TestStage36FailStopOnSequenceMismatch`+`TestStage36RuntimeCursorWALDivergenceFailStop` 覆盖；`TestStage36PublishSameCandidate` 由 `TestStage36FZ10PublishSameCandidate` 覆盖 |
@@ -139,7 +139,7 @@ ok  github.com/cloakscn/crypto-exchange/wal      0.484s  coverage: 76.8% of stat
 | §9.3 中与既有测试不同命名的若干专项（`TestStage36GetBookReadOnlySnapshot`、`TestStage36GetBookAfterClose`、`TestStage36FailStopAfterWALFailure`、`TestStage36PublishSameCandidate`、`TestStage36RecoveryRejectsInvalidWAL`） | `NOT COVERED`（不另造重复测试） | 已在 §4 映射既有等价覆盖测试且均 PASS；未改变既有测试名/意图 |
 | `go test -count=1 -v ./matching/ -run 'TestPlan'` 中全部 Plan* 测试 | 已由 #2/#4/#13 全量包含 | #13 匹配 `TestStage36`#M; 全量 `go test -count=1 ./...` 与 race 已覆盖 `matching` 全部测试且 PASS |
 
-- **测试缺陷**：本轮未发现需修改生产代码或删除/弱化既有断言才能解决的测试缺陷；未发现注释声称范围超出断言证明范围的情况。
+- **测试缺陷**：本轮未发现需修改生产代码或删除/弱化既有断言才能解决的测试缺陷；独立审查指出少量非阻塞精度差异（测试意图注释/子用例命名与断言范围不完全对应：MINOR-01/03/04），已于 2026-12-24 整改中补充断言/收窄注释并同步 §3/§6 描述（见 `## 变更记录`）。
 
 ---
 
@@ -170,3 +170,10 @@ ok  github.com/cloakscn/crypto-exchange/wal      0.484s  coverage: 76.8% of stat
 - 未使用 Mock 替代真实 WAL/Snapshot/文件系统/子进程边界；故障注入明确区分函数/字段/接口级与子进程 SIGKILL；真实断电保持 `UNKNOWN`。
 - 未执行 Git Commit/Push/Reset/Checkout/Stash/Clean；未修改生产代码或白名单外文件。
 - 本报告为 `PE-S36-INT-P6` Rev 1 的 P6-D3 测试报告，仅描述本轮实际执行与结果，不构成用户验收、阶段验收、Commit/Push/合并/部署授权；未伪造测试输出、Commit 或时间线。
+
+## 变更记录
+
+| 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
+|---|---|---|---|---|---|
+| V1（原报告） | 2026-12-24 | P6 测试报告初稿（§7 指纹为当次快照） | P6 测试执行证据 | 本文档 | 历史记录 |
+| V2（MINOR/INFO 整改） | 2026-12-24 | 修正计数口径（#10 为 17 个顶层测试；FZ-09 为 7 个 t.Run 子测试；Settlement 为 26 项篡改）；FZ-05 增补资金模式 Scope 子组；§6 测试缺陷表述改为如实记录非阻塞精度问题；追加本变更记录；§7 指纹保留为 V1 快照，整改后受影响测试文件新 SHA-256：`ledger/batch_validation_test.go` `b847e86846c67e768c2582b0b0f2a87a93b44e1dd00e3b8dafea60ff694d93ab`、`ledger/idempotency_test.go` `197ff51635470e35746ac5fb5cd84cf1e46d3ab6ab9a5770010031a86dbdf9be`、`engine/execution_test.go` `79e254584aa8d33bf9639d7b16f90d171c7b8b34792a4aa16f95564eb83fe748`；整改后 `go test ./... -count=1` 全 PASS | 独立审查 MINOR-01～05 与 INFO-01（用户 2026-12-24 授权修复全部遗留项） | 本文档计数/表述与测试精度整改说明 | 用户授权修复；待独立复审 |

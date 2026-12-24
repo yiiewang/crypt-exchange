@@ -114,8 +114,9 @@ func (h *fz03ReferenceHasher) sum() [32]byte {
 // TestStage36FZ03RequestHashVectors verifies the FZ-03 RequestHash canonical
 // encoding independently: the fixed V1/V2 vectors match byte-for-byte, all 10
 // command types match an independent SHA-256 encoder without reusing
-// production hash helpers, and changing any metadata/business field changes the
-// hash. It prevents map/JSON-order dependence or silent field omission.
+// production hash helpers, changing a tested business field changes the hash,
+// and changing each metadata field (ClientID/IdempotencyKey/RequestID) changes
+// the hash. It prevents map/JSON-order dependence or silent field omission.
 func TestStage36FZ03RequestHashVectors(t *testing.T) {
 	t.Run("fixed_spec_vectors", func(t *testing.T) {
 		metaV1 := RequestHashMeta{ClientID: "client-1", IdempotencyKey: "key-1", RequestID: "req-1"}
@@ -152,76 +153,36 @@ func TestStage36FZ03RequestHashVectors(t *testing.T) {
 		return hashCase{name: name, prod: prod, ref: ref, mutated: mutated}
 	}
 
-	ref := newFZ03ReferenceHasher(wal.CommandPlaceLimit, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("BTCUSDT").u64(1).str(string(wal.SideBid)).i64(100000).i64(100).str("c1")
-	refMut := newFZ03ReferenceHasher(wal.CommandPlaceLimit, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("BTCUSDT").u64(1).str(string(wal.SideBid)).i64(100001).i64(100).str("c1")
 	placeLimitProd := PlaceLimitRequestHash(meta, "BTCUSDT", 1, wal.SideBid, 100000, 100, "c1")
 	placeLimitMut := PlaceLimitRequestHash(meta, "BTCUSDT", 1, wal.SideBid, 100001, 100, "c1")
 	if placeLimitProd == placeLimitMut {
 		t.Fatal("PlaceLimit price change did not change hash")
 	}
 
-	ref = newFZ03ReferenceHasher(wal.CommandPlaceMarket, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("BTCUSDT").u64(1).str(string(wal.SideAsk)).i64(100).str("c2")
-	refMut = newFZ03ReferenceHasher(wal.CommandPlaceMarket, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("BTCUSDT").u64(1).str(string(wal.SideAsk)).i64(101).str("c2")
 	placeMarket := PlaceMarketRequestHash(meta, "BTCUSDT", 1, wal.SideAsk, 100, "c2")
 	placeMarketMut := PlaceMarketRequestHash(meta, "BTCUSDT", 1, wal.SideAsk, 101, "c2")
 
-	ref = newFZ03ReferenceHasher(wal.CommandCancel, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("BTCUSDT").u64(1).u64(7)
-	refMut = newFZ03ReferenceHasher(wal.CommandCancel, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("BTCUSDT").u64(1).u64(8)
 	cancel := CancelRequestHash(meta, "BTCUSDT", 1, 7)
 	cancelMut := CancelRequestHash(meta, "BTCUSDT", 1, 8)
 
-	ref = newFZ03ReferenceHasher(wal.CommandCreateAccount, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.u64(10).str(string(wal.AccountUser))
-	refMut = newFZ03ReferenceHasher(wal.CommandCreateAccount, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.u64(10).str(string(wal.AccountSystem))
 	createAccount := CreateAccountRequestHash(meta, 10, wal.AccountUser)
 	createAccountMut := CreateAccountRequestHash(meta, 10, wal.AccountSystem)
 
-	ref = newFZ03ReferenceHasher(wal.CommandChangeAccountStatus, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.u64(10).str("ACTIVE").str("FROZEN").str("risk").str(string(wal.ActorSystem))
-	refMut = newFZ03ReferenceHasher(wal.CommandChangeAccountStatus, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.u64(10).str("ACTIVE").str("FROZEN").str("risk2").str(string(wal.ActorSystem))
 	changeAccount := ChangeAccountStatusRequestHash(meta, 10, "ACTIVE", "FROZEN", "risk", wal.ActorSystem)
 	changeAccountMut := ChangeAccountStatusRequestHash(meta, 10, "ACTIVE", "FROZEN", "risk2", wal.ActorSystem)
 
-	ref = newFZ03ReferenceHasher(wal.CommandCreateAsset, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("BTC").u64(8)
-	refMut = newFZ03ReferenceHasher(wal.CommandCreateAsset, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("BTC").u64(9)
 	createAsset := CreateAssetRequestHash(meta, "BTC", 8)
 	createAssetMut := CreateAssetRequestHash(meta, "BTC", 9)
 
-	ref = newFZ03ReferenceHasher(wal.CommandChangeAssetStatus, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("BTC").str("ACTIVE").str("DISABLED").str("maint")
-	refMut = newFZ03ReferenceHasher(wal.CommandChangeAssetStatus, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("BTC").str("ACTIVE").str("DISABLED").str("maint2")
 	changeAsset := ChangeAssetStatusRequestHash(meta, "BTC", "ACTIVE", "DISABLED", "maint")
 	changeAssetMut := ChangeAssetStatusRequestHash(meta, "BTC", "ACTIVE", "DISABLED", "maint2")
 
-	ref = newFZ03ReferenceHasher(wal.CommandSimulatedCredit, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.u64(1).str("BTC").i64(1000)
-	refMut = newFZ03ReferenceHasher(wal.CommandSimulatedCredit, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.u64(1).str("BTC").i64(1001)
 	credit := SimulatedCreditRequestHash(meta, 1, "BTC", 1000)
 	creditMut := SimulatedCreditRequestHash(meta, 1, "BTC", 1001)
 
-	ref = newFZ03ReferenceHasher(wal.CommandPrepareFundsMode, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("prepare").str(string(wal.ActorSystem))
-	refMut = newFZ03ReferenceHasher(wal.CommandPrepareFundsMode, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("prepare2").str(string(wal.ActorSystem))
 	prepare := PrepareFundsModeRequestHash(meta, "prepare", wal.ActorSystem)
 	prepareMut := PrepareFundsModeRequestHash(meta, "prepare2", wal.ActorSystem)
 
-	ref = newFZ03ReferenceHasher(wal.CommandActivateFundsTrading, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	ref.str("activate").str(string(wal.ActorSystem))
-	refMut = newFZ03ReferenceHasher(wal.CommandActivateFundsTrading, meta.ClientID, meta.IdempotencyKey, meta.RequestID)
-	refMut.str("activate2").str(string(wal.ActorSystem))
 	activate := ActivateFundsTradingRequestHash(meta, "activate", wal.ActorSystem)
 	activateMut := ActivateFundsTradingRequestHash(meta, "activate2", wal.ActorSystem)
 
@@ -263,6 +224,24 @@ func TestStage36FZ03RequestHashVectors(t *testing.T) {
 	if metaProd != metaRef.sum() {
 		t.Fatalf("clientId-sensitive hash = %x, independent = %x", metaProd, metaRef.sum())
 	}
+
+	t.Run("metadata_field_sensitivity", func(t *testing.T) {
+		baseMeta := RequestHashMeta{ClientID: "client-a", IdempotencyKey: "key-a", RequestID: "req-a"}
+		baseHash := PlaceLimitRequestHash(baseMeta, "BTCUSDT", 1, wal.SideBid, 100000, 100, "c1")
+		variants := []struct {
+			name string
+			meta RequestHashMeta
+		}{
+			{"client_id", RequestHashMeta{ClientID: "client-b", IdempotencyKey: "key-a", RequestID: "req-a"}},
+			{"idempotency_key", RequestHashMeta{ClientID: "client-a", IdempotencyKey: "key-b", RequestID: "req-a"}},
+			{"request_id", RequestHashMeta{ClientID: "client-a", IdempotencyKey: "key-a", RequestID: "req-b"}},
+		}
+		for _, v := range variants {
+			if got := PlaceLimitRequestHash(v.meta, "BTCUSDT", 1, wal.SideBid, 100000, 100, "c1"); got == baseHash {
+				t.Fatalf("metadata field %s did not change hash", v.name)
+			}
+		}
+	})
 
 	if err := ValidateIdempotencyKey(IdempotencyKey{ClientID: "!", Scope: wal.CommandCreateAccount, Key: "~"}); err != nil {
 		t.Fatalf("boundary key rejected: %v", err)

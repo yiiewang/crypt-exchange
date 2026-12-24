@@ -475,16 +475,21 @@ func TestStage36FailStopOnSequenceMismatch(t *testing.T) {
 // TestStage36FZ10PublishSameCandidate verifies FZ-10 that the published state
 // pointer is the same Candidate returned by ApplyBatch, the Candidate payload
 // is byte-identical before and after WAL append/reply construction, and the
-// previous state was not mutated in place.
+// input state pointer plus previous snapshot are not mutated in place.
 func TestStage36FZ10PublishSameCandidate(t *testing.T) {
 	eng, iw, _ := openInstrumentedEngine(t, defaultTestEngineConfig())
 	bootstrapTrading(t, eng)
 	var (
-		captured   *ledger.StateStore
-		prePayload []byte
-		preEncode  error
+		captured      *ledger.StateStore
+		inputState    *ledger.StateStore
+		inputPreBytes []byte
+		inputPreErr   error
+		prePayload    []byte
+		preEncode     error
 	)
 	eng.applyFn = func(state *ledger.StateStore, batch wal.EventBatch, expected uint64) (*ledger.StateStore, error) {
+		inputState = state
+		inputPreBytes, inputPreErr = ledger.EncodeSnapshotPayload(state)
 		candidate, err := ledger.ApplyBatch(state, batch, expected)
 		if err != nil {
 			return nil, err
@@ -494,6 +499,10 @@ func TestStage36FZ10PublishSameCandidate(t *testing.T) {
 		return candidate, nil
 	}
 	before := eng.StateSnapshot()
+	beforePayload, err := ledger.EncodeSnapshotPayload(before)
+	if err != nil {
+		t.Fatalf("encode previous snapshot before submit: %v", err)
+	}
 	reply := submitCommand(t, eng, limitOrderCommand(2, "publish-cid", "publish-key", true, 1_000_000, 100))
 	if reply.WALSequence != 12 {
 		t.Fatalf("WALSequence = %d, want 12", reply.WALSequence)
@@ -520,7 +529,30 @@ func TestStage36FZ10PublishSameCandidate(t *testing.T) {
 	if iw.appendCalls.Load() == 0 {
 		t.Fatal("expected WAL append")
 	}
-	// Verify the previous state snapshot was not modified by ApplyBatch.
+	// Verify the input state pointer and the previous snapshot were not mutated in place.
+	if inputState == nil {
+		t.Fatal("apply hook did not receive input state")
+	}
+	if inputPreErr != nil {
+		t.Fatalf("encode input state before ApplyBatch: %v", inputPreErr)
+	}
+	if string(inputPreBytes) != string(beforePayload) {
+		t.Fatal("input state changed before ApplyBatch")
+	}
+	inputPostBytes, err := ledger.EncodeSnapshotPayload(inputState)
+	if err != nil {
+		t.Fatalf("encode input state after ApplyBatch: %v", err)
+	}
+	if string(inputPostBytes) != string(inputPreBytes) {
+		t.Fatal("input state mutated in place by ApplyBatch")
+	}
+	afterPayload, err := ledger.EncodeSnapshotPayload(eng.StateSnapshot())
+	if err != nil {
+		t.Fatalf("encode published snapshot: %v", err)
+	}
+	if string(afterPayload) == string(beforePayload) {
+		t.Fatal("published snapshot unexpectedly unchanged")
+	}
 	if before.Cursors.LastAppliedWALSequence != 11 {
 		t.Fatalf("previous state cursor = %d, want 11", before.Cursors.LastAppliedWALSequence)
 	}

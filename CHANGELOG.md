@@ -46,6 +46,7 @@
 - 清理 `AGENTS.md`、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/discovery/STAGE3-6_DISCOVERY_LEGACY_IMPLEMENTATION_STATUS_V1.md`、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/design/STAGE3-6_DESIGN_IMPLEMENTATION_SPEC_V1.md` 中「Stage 3.6 尚无实现/无代码」等与当前工作区矛盾的陈旧表述，统一为进行中状态。
 
 ### Fixed
+- 修复 Stage 3.6 最终实施审查遗留的 MINOR-01～05 / INFO-01：`TestStage36FZ04ResultUnionValidation` 改为对每类 `ManagementResult` 全部适用字段做缺失/额外/值变异表驱动断言并真正触达 `unexpected managementResult fields`；`TestStage36FZ10PublishSameCandidate` 增加输入 state 指针前后序列化字节一致性断言；`TestStage36FZ03RequestHashVectors` 删除未断言的冗余 `ref`/`refMut` 计算并补充 ClientID/IdempotencyKey/RequestID 元数据敏感性用例；`TestStage36FZ05EnvelopeScopeIsolation` 增补 `PREPARE_FUNDS_MODE`/`ACTIVATE_FUNDS_TRADING` Scope 子用例；P6 实施/测试报告与 Manifest §14 计数口径修正（25 唯一目标名/27 实例、17 顶层测试、8 类 ResultKind、26 项篡改、7 个 t.Run 子测试）并补充变更记录。
 - 修复未知 market 下单/查询导致 nil 指针 panic 的问题，统一返回 `400 {"msg":"market not found"}`。
 - 修复并发 `Engine.SaveSnapshot()` 在获取 `snapshotMu` 前捕获状态可能由较旧状态覆盖较新 Snapshot 的并发缺陷：现将状态捕获与原子保存整体串行化，并抽取 `writeFull` 确保完整处理短写。
 - 修复市价单流动性不足时 panic 导致请求连接中断的问题，改为引擎 recover 后返回 `400 {"msg":"insufficient liquidity: ..."}`。

@@ -252,34 +252,119 @@ func buildFZ04ValidBatches(t *testing.T) []fz04BatchCase {
 	return cases
 }
 
-func fz04MutateResultValue(result *wal.IdempotencyResult) {
-	switch result.ResultKind {
-	case wal.ResultOrder:
-		if result.OrderID != nil {
-			*result.OrderID++
-		}
-	case wal.ResultAccountCreated:
-		*result.ManagementResult.AccountID++
-	case wal.ResultAccountStatusChanged:
-		changed := "ACTIVE"
-		result.ManagementResult.NewStatus = &changed
-	case wal.ResultAssetCreated:
-		*result.ManagementResult.Scale++
-	case wal.ResultAssetStatusChanged:
-		changed := "ACTIVE"
-		result.ManagementResult.NewStatus = &changed
-	case wal.ResultCreditApplied:
-		*result.ManagementResult.Amount++
-	case wal.ResultFundsModePrepared, wal.ResultFundsTradingActivated:
-		*result.ManagementResult.ControlVersion++
+func fz04CloneManagementResult(m *wal.ManagementResult) *wal.ManagementResult {
+	if m == nil {
+		return nil
 	}
+	c := *m
+	return &c
+}
+
+func fz04U64Ptr(v uint64) *uint64 { return &v }
+func fz04StrPtr(v string) *string { return &v }
+func fz04U8Ptr(v uint8) *uint8    { return &v }
+func fz04I64Ptr(v int64) *int64   { return &v }
+func fz04BoolPtr(v bool) *bool    { return &v }
+
+func fz04SetExtraManagementField(m *wal.ManagementResult, kind wal.ResultKind) {
+	switch kind {
+	case wal.ResultAccountCreated:
+		m.Scale = fz04U8Ptr(8)
+	case wal.ResultAccountStatusChanged:
+		m.AssetID = fz04StrPtr("ETH")
+	case wal.ResultAssetCreated:
+		m.AccountID = fz04U64Ptr(9)
+	case wal.ResultAssetStatusChanged:
+		m.Scale = fz04U8Ptr(8)
+	case wal.ResultCreditApplied:
+		accountType := wal.AccountUser
+		m.AccountType = &accountType
+	case wal.ResultFundsModePrepared, wal.ResultFundsTradingActivated:
+		m.AccountID = fz04U64Ptr(9)
+	}
+}
+
+type fz04ManagementMutation struct {
+	name   string
+	mutate func(*wal.ManagementResult)
+}
+
+// fz04ManagementMutations returns one missing-field and one value-mismatch
+// mutation for every present field of base, so each applicable ManagementResult
+// field is exercised individually against the batch events.
+func fz04ManagementMutations(base *wal.ManagementResult) []fz04ManagementMutation {
+	if base == nil {
+		return nil
+	}
+	var out []fz04ManagementMutation
+	add := func(name string, present bool, miss, change func(*wal.ManagementResult)) {
+		if !present {
+			return
+		}
+		out = append(out,
+			fz04ManagementMutation{"missing_" + name, miss},
+			fz04ManagementMutation{"value_mismatch_" + name, change},
+		)
+	}
+	add("account_id", base.AccountID != nil,
+		func(m *wal.ManagementResult) { m.AccountID = nil },
+		func(m *wal.ManagementResult) { m.AccountID = fz04U64Ptr(*m.AccountID + 1) })
+	add("account_type", base.AccountType != nil,
+		func(m *wal.ManagementResult) { m.AccountType = nil },
+		func(m *wal.ManagementResult) {
+			changed := *m.AccountType
+			if changed == wal.AccountUser {
+				changed = wal.AccountSystem
+			} else {
+				changed = wal.AccountUser
+			}
+			m.AccountType = &changed
+		})
+	add("previous_status", base.PreviousStatus != nil,
+		func(m *wal.ManagementResult) { m.PreviousStatus = nil },
+		func(m *wal.ManagementResult) { m.PreviousStatus = fz04StrPtr(*m.PreviousStatus + "_mutated") })
+	add("new_status", base.NewStatus != nil,
+		func(m *wal.ManagementResult) { m.NewStatus = nil },
+		func(m *wal.ManagementResult) { m.NewStatus = fz04StrPtr(*m.NewStatus + "_mutated") })
+	add("asset_id", base.AssetID != nil,
+		func(m *wal.ManagementResult) { m.AssetID = nil },
+		func(m *wal.ManagementResult) { m.AssetID = fz04StrPtr(*m.AssetID + "X") })
+	add("scale", base.Scale != nil,
+		func(m *wal.ManagementResult) { m.Scale = nil },
+		func(m *wal.ManagementResult) { m.Scale = fz04U8Ptr(*m.Scale + 1) })
+	add("credit_id", base.CreditID != nil,
+		func(m *wal.ManagementResult) { m.CreditID = nil },
+		func(m *wal.ManagementResult) { m.CreditID = fz04U64Ptr(*m.CreditID + 1) })
+	add("journal_id", base.JournalID != nil,
+		func(m *wal.ManagementResult) { m.JournalID = nil },
+		func(m *wal.ManagementResult) { m.JournalID = fz04U64Ptr(*m.JournalID + 1) })
+	add("amount", base.Amount != nil,
+		func(m *wal.ManagementResult) { m.Amount = nil },
+		func(m *wal.ManagementResult) { m.Amount = fz04I64Ptr(*m.Amount + 1) })
+	add("control_version", base.ControlVersion != nil,
+		func(m *wal.ManagementResult) { m.ControlVersion = nil },
+		func(m *wal.ManagementResult) { m.ControlVersion = fz04U64Ptr(*m.ControlVersion + 1) })
+	add("config_hash", base.ConfigHash != nil,
+		func(m *wal.ManagementResult) { m.ConfigHash = nil },
+		func(m *wal.ManagementResult) {
+			changed := *m.ConfigHash
+			changed[0] ^= 0xff
+			m.ConfigHash = &changed
+		})
+	add("funds_mode_enabled", base.FundsModeEnabled != nil,
+		func(m *wal.ManagementResult) { m.FundsModeEnabled = nil },
+		func(m *wal.ManagementResult) { m.FundsModeEnabled = fz04BoolPtr(!*m.FundsModeEnabled) })
+	add("funds_trading_enabled", base.FundsTradingEnabled != nil,
+		func(m *wal.ManagementResult) { m.FundsTradingEnabled = nil },
+		func(m *wal.ManagementResult) { m.FundsTradingEnabled = fz04BoolPtr(!*m.FundsTradingEnabled) })
+	return out
 }
 
 // TestStage36FZ04ResultUnionValidation verifies FZ-04 Apply-level Result Union
 // validation: every ResultKind uses exactly its own branch, non-applicable
-// fields must be absent, ORDER OrderID/MatchesSummary and ManagementResult must
-// match batch events, and forged/extra branch fields are rejected without
-// state mutation.
+// fields must be absent, ORDER OrderID/MatchesSummary must match, and every
+// applicable ManagementResult field is table-driven checked for missing,
+// extra-branch and value-mismatch rejection without state mutation.
 func TestStage36FZ04ResultUnionValidation(t *testing.T) {
 	for _, tc := range buildFZ04ValidBatches(t) {
 		tc := tc
@@ -297,8 +382,6 @@ func TestStage36FZ04ResultUnionValidation(t *testing.T) {
 			nonEmptyMatches := []wal.MatchSummary{{MakerOrderID: 1, Price: 100, Size: 1}}
 			accountID := uint64(9)
 			accountType := wal.AccountUser
-			assetID := "ETH"
-			creditID := uint64(1)
 
 			cases := []struct {
 				name   string
@@ -360,13 +443,6 @@ func TestStage36FZ04ResultUnionValidation(t *testing.T) {
 						name   string
 						mutate func(*wal.EventBatch)
 						want   error
-					}{"management_result_value_mismatch", func(b *wal.EventBatch) {
-						fz04MutateResultValue(b.IdempotencyResult)
-					}, ErrInvalidIdempotency},
-					struct {
-						name   string
-						mutate func(*wal.EventBatch)
-						want   error
 					}{"management_result_missing", func(b *wal.EventBatch) {
 						b.IdempotencyResult.ManagementResult = nil
 					}, ErrInvalidIdempotency},
@@ -389,11 +465,21 @@ func TestStage36FZ04ResultUnionValidation(t *testing.T) {
 						mutate func(*wal.EventBatch)
 						want   error
 					}{"management_result_extra_branch", func(b *wal.EventBatch) {
-						b.IdempotencyResult.ManagementResult = &wal.ManagementResult{
-							AccountID: &accountID, AssetID: &assetID, CreditID: &creditID,
-						}
+						b.IdempotencyResult.ManagementResult = fz04CloneManagementResult(b.IdempotencyResult.ManagementResult)
+						fz04SetExtraManagementField(b.IdempotencyResult.ManagementResult, b.IdempotencyResult.ResultKind)
 					}, ErrInvalidIdempotency},
 				)
+				for _, mut := range fz04ManagementMutations(tc.batch.IdempotencyResult.ManagementResult) {
+					mut := mut
+					cases = append(cases, struct {
+						name   string
+						mutate func(*wal.EventBatch)
+						want   error
+					}{mut.name, func(b *wal.EventBatch) {
+						b.IdempotencyResult.ManagementResult = fz04CloneManagementResult(b.IdempotencyResult.ManagementResult)
+						mut.mutate(b.IdempotencyResult.ManagementResult)
+					}, ErrInvalidIdempotency})
+				}
 			}
 			for _, mc := range cases {
 				t.Run(mc.name, func(t *testing.T) {
@@ -627,6 +713,65 @@ func TestStage36FZ05EnvelopeScopeIsolation(t *testing.T) {
 				}
 				if !reflect.DeepEqual(state, base) {
 					t.Fatal("rejected order scope batch mutated state")
+				}
+			})
+
+		}
+	})
+
+	t.Run("funds_mode_global_batch_scope_mutations", func(t *testing.T) {
+		prepareState := NewStateStore()
+		prepareBase := prepareState.Clone()
+		prepare := testEventBatch(wal.CommandPrepareFundsMode, wal.EventFundsModePrepared, fundsModePreparedPayload(1, 1), 1, nil)
+		if _, err := ApplyBatch(prepareState.Clone(), prepare, 1); err != nil {
+			t.Fatalf("valid GLOBAL prepare funds batch rejected: %v", err)
+		}
+		prepareCases := []struct {
+			name   string
+			scope  wal.EnvelopeScope
+			market string
+		}{
+			{"prepare_market_scope_with_market", wal.ScopeMarket, "BTCUSDT"},
+			{"prepare_global_nonempty_market", wal.ScopeGlobal, "BTCUSDT"},
+		}
+		for _, tc := range prepareCases {
+			t.Run(tc.name, func(t *testing.T) {
+				batch := cloneTestBatch(prepare)
+				batch.Events[0].Data.Scope = tc.scope
+				batch.Events[0].Data.Market = tc.market
+				if _, err := ApplyBatch(prepareState, batch, 1); !errors.Is(err, ErrInvalidBatch) {
+					t.Fatalf("error = %v, want ErrInvalidBatch", err)
+				}
+				if !reflect.DeepEqual(prepareState, prepareBase) {
+					t.Fatal("rejected prepare funds scope batch mutated state")
+				}
+			})
+		}
+
+		preparedState := mustApplyForTest(t, prepareState.Clone(), prepare, 1)
+		preparedBase := preparedState.Clone()
+		activate := testEventBatch(wal.CommandActivateFundsTrading, wal.EventFundsTradingActivated, fundsTradingActivatedPayload(2, 1), 2, nil)
+		if _, err := ApplyBatch(preparedState.Clone(), activate, 2); err != nil {
+			t.Fatalf("valid GLOBAL activate funds batch rejected: %v", err)
+		}
+		activateCases := []struct {
+			name   string
+			scope  wal.EnvelopeScope
+			market string
+		}{
+			{"activate_market_scope_with_market", wal.ScopeMarket, "BTCUSDT"},
+			{"activate_global_nonempty_market", wal.ScopeGlobal, "BTCUSDT"},
+		}
+		for _, tc := range activateCases {
+			t.Run(tc.name, func(t *testing.T) {
+				batch := cloneTestBatch(activate)
+				batch.Events[0].Data.Scope = tc.scope
+				batch.Events[0].Data.Market = tc.market
+				if _, err := ApplyBatch(preparedState, batch, 2); !errors.Is(err, ErrInvalidBatch) {
+					t.Fatalf("error = %v, want ErrInvalidBatch", err)
+				}
+				if !reflect.DeepEqual(preparedState, preparedBase) {
+					t.Fatal("rejected activate funds scope batch mutated state")
 				}
 			})
 		}

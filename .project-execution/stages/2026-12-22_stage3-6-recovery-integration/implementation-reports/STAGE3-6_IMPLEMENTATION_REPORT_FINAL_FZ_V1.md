@@ -16,7 +16,7 @@
 
 ## 1. 交付摘要
 
-1. **FZ 目标测试盘点**：对照 V2 §9.2 与规格 §7.3 逐项盘点 FZ-01～FZ-11 目标测试名（共 26 个目标名，其中 FZ-08 `TestStage36FZ08ZeroValuePreservation` 跨 wal+ledger 落位、FZ-04 `TestStage36FZ04ResultSequenceHashMatch` 跨 wal+ledger 落位）。P1～P5 已落位 12 个目标测试名；本轮补齐 **14 个缺失目标测试名**，并确保全部目标测试名可在对应包实际执行通过。
+1. **FZ 目标测试盘点**：对照 V2 §9.2 与规格 §7.3 逐项盘点 FZ-01～FZ-11 目标测试名（共 **25 个唯一目标名 / 27 个函数实例**，其中 FZ-08 `TestStage36FZ08ZeroValuePreservation` 跨 wal+ledger 落位、FZ-04 `TestStage36FZ04ResultSequenceHashMatch` 跨 wal+ledger 落位）。P1～P5 已落位 9 个目标测试名；本轮补齐 **16 个缺失目标测试名（18 个函数实例）**，并确保全部目标测试名可在对应包实际执行通过。
 2. **测试范围补齐**：在 V2 §3.5B 白名单测试文件中新增/增强 FZ-01～FZ-11 断言覆盖（严格 Codec/Apply/Engine/Recovery/Snapshot/Planner 对齐支撑），并补齐 `§9.3` 的 `TestStage36PlacementSeqInvariant`、`TestStage36SettlementTradeOrderbookCrossInvariant`、`TestStage36FixedSeedModelReference`（固定种子独立 Reference，未复用生产 Planner/Apply helper）。
 3. **测试意图与断言**：所有新增/修改测试均附 `// TestXxx` 测试意图注释，说明验证行为、条件/场景、预期与防回归目标；表驱动子测试名具体；并发测试使用 channel barrier；故障注入标明函数/字段级或子进程 SIGKILL 边界；未把 SIGKILL/故障注入表述为真实断电。
 4. **断言风格**：`go.mod` 中 `testify` 仅为间接依赖且仓库既有测试全部使用标准库 `testing`（`t.Fatalf`/`t.Errorf`/`errors.Is`/`reflect.DeepEqual`），本轮沿用既有风格并保持断言强度；未修改 `go.mod`/`go.sum`，未新增 `*_extra_test.go`。
@@ -31,12 +31,12 @@
 
 | 文件 | 动作 | 本轮新增/增强内容 |
 |---|---|---|
-| `ledger/batch_validation_test.go` | 修改（新增测试） | 新增 `TestStage36FZ03RejectUnknownCommandScope`（未知 CommandType/Scope/ResultKind/零 Hash/非法 Key 拒绝且状态不变）；`TestStage36FZ04ResultUnionValidation`（9 类 ResultKind 分支唯一性、非适用字段缺省、ManagementResult/ORDER 字段与事件匹配、伪造拒绝且状态不变）；`TestStage36FZ04ResultSequenceHashMatch`（WAL/Command/Event 序列范围、Hash 非零、CreatedAt、ExecutionStatus、ResponseSummary、Retention 匹配）；`TestStage36FZ05EnvelopeScopeIsolation`（管理/模拟入账/资金/订单批次的 GLOBAL/MARKET 规则与拒绝） |
+| `ledger/batch_validation_test.go` | 修改（新增测试） | 新增 `TestStage36FZ03RejectUnknownCommandScope`（未知 CommandType/Scope/ResultKind/零 Hash/非法 Key 拒绝且状态不变）；`TestStage36FZ04ResultUnionValidation`（8 类 ResultKind / 9 个命令基线分支唯一性、非适用字段缺省、ManagementResult/ORDER 字段与事件匹配、每类 ManagementResult 全部适用字段的缺失/额外/值变异表驱动拒绝且状态不变）；`TestStage36FZ04ResultSequenceHashMatch`（WAL/Command/Event 序列范围、Hash 非零、CreatedAt、ExecutionStatus、ResponseSummary、Retention 匹配）；`TestStage36FZ05EnvelopeScopeIsolation`（管理/模拟入账/资金模式 PREPARE_FUNDS_MODE 与 ACTIVATE_FUNDS_TRADING/订单批次的 GLOBAL/MARKET 规则与拒绝） |
 | `ledger/idempotency_test.go` | 修改（新增测试） | 新增 `TestStage36FZ03RequestHashVectors`：V1/V2 固定向量逐字节比对 + 10 类 CommandType 独立 SHA-256 规范编码复算（不复用生产 Hash helper）+ 业务字段敏感性 + Key 边界校验 |
 | `ledger/apply_test.go` | 修改（新增测试） | 新增 `TestStage36FZ06SimulatedCreditNoReservation`（Credit+Journal 双笔平衡、ReservationID=0、SourceType/CreditID/SourceOrdinal、无 Reservation/Entry）；`TestStage36FZ06RejectForgedReservationEntry`（伪造 Reservation 事件/Journal reservationId/sourceType/重复事件等拒绝且状态不变）；`TestStage36FZ08RejectZeroPostingEntryMutation`（零 Posting/Entry/Mutation 拒绝并校验直接字段验证器） |
 | `ledger/order_test.go` | 修改（新增测试） | 新增 `TestStage36FZ07FundingCreatedUniqueAndBalanced`（唯一 CREATED Entry 冻结字段、FundingJournalID、Funding Journal 双向闭合/平衡、余额）；`TestStage36FZ07RejectDuplicateMissingMisboundFunding`（重复/缺失/错绑/重复来源键/状态级重复或缺失 CREATED 拒绝）；`TestStage36FZ08ZeroValuePreservation`（BuyerReleasedQuote=0 与 SellerBaseReleased=0 保留、无零金额 Posting/Entry、CXS3 Snapshot payload 显式零/round-trip/篡改拒绝）；`TestStage36FZ09FundedOrderFieldsFrozen`（OrderAccepted/ReservationCreated/OrderOpened/Trade/部分与完全成交/Settlement/Cancel 冻结字段逐项篡改拒绝）；`TestStage36FZ09RejectedOrderNoFundingFacts`（REJECTED 仅有 OrderID、无资金/进簿/PlacementSeq，伪造资金事件与字段拒绝）；`TestStage36PlacementSeqInvariant`（§9.3 不变量） |
 | `ledger/reservation_test.go` | 修改（新增测试） | 新增 `TestStage36FZ11SourceTypeUniqueness`（Journal/ReservationEntry SourceType 分离校验、重复 Journal 来源键拒绝、订单批次禁止 SIMULATED_CREDIT Journal）；`TestStage36FZ11EntrySourceIncludesReservationID`（跨 Reservation 同来源不冲突、同 Reservation 重复来源拒绝、状态不变量反例） |
-| `ledger/settlement_test.go` | 修改（新增测试） | 新增 `TestStage36SettlementTradeOrderbookCrossInvariant`（§9.3 不变量）：Trade/Settlement/Journals/Orders/Orderbook 交叉一致正例与 25 项篡改反例 |
+| `ledger/settlement_test.go` | 修改（新增测试） | 新增 `TestStage36SettlementTradeOrderbookCrossInvariant`（§9.3 不变量）：Trade/Settlement/Journals/Orders/Orderbook 交叉一致正例与 26 项篡改反例 |
 | `wal/codec_test.go` | 修改（新增测试） | 新增 `TestStage36FZ08ZeroValuePreservation`（严格 Codec 区分缺省/null/显式 0：TradeSettled BuyerReleasedQuote/SellerBaseReleased、ReservationCreated consumed/released 显式 0 round-trip；缺省/null/负数/非法非零拒绝）；`TestStage36FZ04ResultSequenceHashMatch`（严格 Codec 全部 ResultKind Union 分支 round-trip、序列/Hash 保留与不匹配拒绝、JSON 未知/不匹配 scope/resultKind/branch 注入拒绝） |
 | `engine/persistence_test.go` | 修改（新增测试） | 新增 `TestStage36FZ02IdempotencySurvivesSnapshotReplayRestart`（永久 Index 经 Snapshot 保存/加载、Snapshot+增量、Full Replay、重启深相等；订单/管理/快照后命令重放原结果且不写 WAL；冲突不覆盖/不复活；永久字段校验） |
 | `engine/execution_test.go` | 修改（增强+新增测试） | 增强 `TestStage36FZ02IdempotencyRetentionPermanent`（全 Index 条目永久字段/身份一致性、Index 数==WAL seq 无清理、生产代码无 `delete(...IdempotencyIndex)` 静态检查）；增强 `TestStage36FZ03CommandScopeMatrix`（额外校验 ORDER/management Union 字段）；为 `TestStage36FZ05IdempotencyScopeIndependent`、`TestStage36FZ03CommandScopeMatrix`、`TestStage36FZ02IdempotencyRetentionPermanent`、`TestStage36FZ10FailedAppendNoPublish`、`TestStage36FZ10PublishSameCandidate` 补充测试意图注释；新增 `TestStage36FixedSeedModelReference`（固定 seed=20261224 生成管理/入账/限价/市价/撤单/查询序列，测试内独立 Reference 从 WAL 重建并逐字段比较全部状态集合，独立 RequestHash/ConfigHash/DEC-10 SYSTEM 选择；失败输出 seed+操作序列） |
@@ -58,7 +58,7 @@
 ### 2.4 白名单与禁止项核对
 
 - 本轮写入仅为上述 9 个测试文件与 2 个报告文件；生产代码（`wal/*.go` 非测试、`ledger/*.go`、`matching/*.go`、`engine/*.go`、`main.go`、`server.go`、`domain/*` 等）零改动。
-- 未修改 `CHANGELOG.md`、`AGENTS.md`、`Makefile`、`orderbook/`、`go.mod`、`go.sum`、既有 `docs/*`、V1/V2 设计、审查/决策/Manifest；未新增 `*_extra_test.go`。
+- 未修改 `CHANGELOG.md`、`AGENTS.md`、`Makefile`、`orderbook/`、`go.mod`、`go.sum`、既有 `docs/*`、V1/V2 设计、审查/决策/Manifest；未新增 `*_extra_test.go`。（角色口径说明：Report 称未修改 Manifest 指 Implementer 未直接编辑；P6 Manifest 状态更新由 Maintainer 按 L2-DOC 完成，时间晚于本报告，见 INFO-01。）
 - 未删除/合并既有测试，未弱化既有断言；对既有测试仅补充测试意图注释与在 `TestStage36FZ02IdempotencyRetentionPermanent`/`TestStage36FZ03CommandScopeMatrix` 增加断言（原断言/语义不变）。
 - 未使用 Mock 替代 WAL/Snapshot/真实文件系统/子进程边界；FZ-02/FZ-10 使用真实 WAL/Snapshot 文件与 `OpenStrict`/`LoadSnapshotFile`，SIGKILL 仍为真实子进程 `SIGKILL`（仅进程崩溃语义）。
 - 未执行 Git Commit/Push/Reset/Checkout/Stash/Clean。
@@ -73,12 +73,12 @@
 | FZ-02 | 增强+新增 | 增强 `TestStage36FZ02IdempotencyRetentionPermanent`：全部 Index 条目 `expiresAt=null`/`permanent`、身份一致、Index 数==WAL seq（无清理路径）、生产代码无删除 Index 路径；新增 `TestStage36FZ02IdempotencySurvivesSnapshotReplayRestart`：真实 Snapshot 文件保存/加载、Snapshot+增量、Full Replay、重启后 Index 全量深相等，重放原结果不写 WAL，冲突不改写/不复活 | 真实 WAL/Snapshot 文件 + 重启；函数级时钟前移注入（`eng.now`） |
 | FZ-03 | 新增+增强 | 新增 `TestStage36FZ03RejectUnknownCommandScope`（未知 CommandType/Scope/ResultKind/零 Hash/非法 Key 拒绝）；`TestStage36FZ03RequestHashVectors`（V1/V2 固定向量 + 10 命令独立编码复算）；增强 `TestStage36FZ03CommandScopeMatrix`（10 命令 Scope/ResultKind/摘要 + Union 分支字段） | Codec+Apply 枚举/映射校验；独立 SHA-256 参考实现 |
 | FZ-04 | 新增 | `ledger/batch_validation_test.go`：`TestStage36FZ04ResultUnionValidation`（9 基线命令跨 7 管理+2 订单场景，字段缺省/额外/伪造/错配拒绝且状态不变）；`TestStage36FZ04ResultSequenceHashMatch`（WAL/Command/Event 序列范围、Hash 非零、CreatedAt、状态/摘要/保留字段匹配拒绝）；`wal/codec_test.go`：`TestStage36FZ04ResultSequenceHashMatch`（8 ResultKind 分支严格 round-trip、序列/Hash 保留与不匹配拒绝、未知/注入 JSON 拒绝） | Apply 字段/Union/序号/Hash 校验；严格 Codec 编码/解码拒绝 |
-| FZ-05 | 新增 | `TestStage36FZ05EnvelopeScopeIsolation`（管理/模拟入账/订单批次的 GLOBAL market="" vs MARKET 非空+已配置、管理/入账误用 MARKET、订单使用 GLOBAL、混合市场拒绝且状态不变） | Codec+Apply Scope 校验（Apply 实际路径） |
+| FZ-05 | 新增 | `TestStage36FZ05EnvelopeScopeIsolation`（管理/模拟入账/资金模式 PREPARE_FUNDS_MODE 与 ACTIVATE_FUNDS_TRADING/订单批次的 GLOBAL market="" vs MARKET 非空+已配置、管理/入账/资金模式误用 MARKET、订单使用 GLOBAL、混合市场拒绝且状态不变） | Codec+Apply Scope 校验（Apply 实际路径） |
 | FZ-06 | 新增 | `TestStage36FZ06SimulatedCreditNoReservation`（成功批次仅 Credit+Journal：ReservationID=0、SourceType=SIMULATED_CREDIT、双笔借贷平衡、CreditID=SourceID、SourceOrdinal=1、无 Reservation/Entry）；`TestStage36FZ06RejectForgedReservationEntry`（伪造 ReservationCreated/Consumed、Journal reservationId/sourceType、重复/额外事件、错误 Posting 模板拒绝且状态不变） | Apply 资金/Reservation 校验；Planner 对齐由既有 `TestStage36PlanManagementCommands`/`TestStage36SimulatedCreditPlannerDeterministicSystemAccount` 支撑 |
 | FZ-07 | 新增 | `TestStage36FZ07FundingCreatedUniqueAndBalanced`（唯一 CREATED Entry 字段/Version=1/SourceOrdinal=1/Amount/Before/After/FundingJournalID、Funding Journal 双向闭合与借贷平衡、余额）；`TestStage36FZ07RejectDuplicateMissingMisboundFunding`（重复事件/重复来源键/缺失 Reservation 或 Journal/错绑 SourceID/ReservationID/金额/模板/Asset/状态级重复或缺失 Entry 拒绝） | Apply Reservation/Journal 校验；真实 `ApplyBatch` 纯函数状态不变断言 |
 | FZ-08 | 新增 | `wal/codec_test.go`：`TestStage36FZ08ZeroValuePreservation`（TradeSettled/ReservationCreated 显式零字段 round-trip，缺省/null/负数/非法非零拒绝，Batch 编码显式零）；`ledger/order_test.go`：`TestStage36FZ08ZeroValuePreservation`（真实撮合成交 BuyerReleasedQuote=0/SellerBaseReleased=0 保留、无零金额 Posting/Entry、CXS3 Snapshot payload 显式零/round-trip/篡改拒绝）；`ledger/apply_test.go`：`TestStage36FZ08RejectZeroPostingEntryMutation`（零 Posting/Entry/Mutation 及非法 MutationType 拒绝） | 严格 Codec presence/零值；Apply/字段验证器拒绝；Snapshot 编解码（真实 Encode/Decode） |
 | FZ-09 | 新增 | `TestStage36FZ09FundedOrderFieldsFrozen`（OrderAccepted/ReservationCreated/OrderOpened/TradeExecuted/OrderPartiallyFilled/OrderFilled/TradeSettled/OrderCanceled 冻结字段逐项篡改拒绝且状态不变）；`TestStage36FZ09RejectedOrderNoFundingFacts`（REJECTED 仅 OrderID、无 Reservation/Journal/Entry/余额/PlacementSeq/进簿，伪造 Reservation/Journal 事件与字段拒绝） | Apply 订单/结算校验；真实状态不变量 |
-| FZ-10 | 复核+增强注释/证据 | 既有 `TestStage36FZ10AppendExpectedConcurrentSingleWinner`（24 goroutine barrier 单胜者、单帧文件大小、重开读回）、`TestStage36FZ10FailedAppendNoPublish`（Append 失败 fail-stop 不发布、后续写拒绝、查询只读）、`TestStage36FZ10PublishSameCandidate`（发布同一 Candidate 指针/字节不变）均 PASS；补充意图注释；SIGKILL 子进程重启证据沿用既有实际执行测试 | 并发 goroutine barrier；`instrumentedWAL`/`applyFn` 函数/接口级注入；子进程 SIGKILL（仅进程崩溃） |
+| FZ-10 | 复核+增强注释/证据 | 既有 `TestStage36FZ10AppendExpectedConcurrentSingleWinner`（24 goroutine barrier 单胜者、单帧文件大小、重开读回）、`TestStage36FZ10FailedAppendNoPublish`（Append 失败 fail-stop 不发布、后续写拒绝、查询只读）、`TestStage36FZ10PublishSameCandidate`（发布同一 Candidate 指针/字节不变；MINOR 整改补充输入 state 指针前后编码字节一致性断言）均 PASS；补充意图注释（Engine 侧 5 个既有测试；`wal/append_expected_test.go` 注释来自 P5，P6 未改动）；SIGKILL 子进程重启证据沿用既有实际执行测试 | 并发 goroutine barrier；`instrumentedWAL`/`applyFn` 函数/接口级注入；子进程 SIGKILL（仅进程崩溃） |
 | FZ-11 | 新增 | `TestStage36FZ11SourceTypeUniqueness`（Journal/ReservationEntry SourceType 合法集合分离、SIMULATED_CREDIT Journal 在订单批次拒绝、重复 `(sourceType,sourceId,sourceOrdinal)` Journal 来源键 `ErrDuplicateSource` 且状态不变）；`TestStage36FZ11EntrySourceIncludesReservationID`（跨 Reservation 相同来源元组隔离键共存、同 Reservation 重复来源 `ErrInvalidReservation` 且状态不变、状态级 source index 损坏拒绝） | Apply 来源唯一键校验；真实撮合/资金状态 |
 
 ### 3.1 测试意图与断言一致性
@@ -106,3 +106,10 @@
 - 本报告为 `PE-S36-INT-P6` Rev 1 的 P6-D2 实施报告，仅记录本轮实际执行与变更；不构成用户验收、阶段验收、Commit/Push/合并/部署授权。
 - 命令、输出与状态以 `.project-execution/stages/2026-12-22_stage3-6-recovery-integration/test-reports/STAGE3-6_TEST_REPORT_FINAL_FZ_V1.md` 为准；未执行/无法证明项已如实标注。
 - 本轮未执行任何 Git 写操作；未伪造 Commit、测试输出或时间线。
+
+## 变更记录
+
+| 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
+|---|---|---|---|---|---|
+| V1（原报告） | 2026-12-24 | P6 实施报告初稿 | P6 实施交付 | 本文档 | 历史记录 |
+| V2（MINOR/INFO 整改） | 2026-12-24 | 修正目标名计数（25 唯一名 / 27 实例；P1～P5 9 个、本轮 16 个）、ResultKind 计数（8 类/9 命令基线）、篡改项计数（26）、FZ-05 描述、Manifest/注释角色口径（INFO-01）；同步 MINOR-01/03/04/05 的测试整改说明 | 独立审查 DM `STAGE3-6_IMPLEMENTATION_REVIEW_FINAL_FZ_V1` MINOR-01～05 与 INFO-01（用户 2026-12-24 授权修复全部遗留项） | 本报告正文与计数；未改代码逻辑 | 用户授权修复；待独立复审 |
