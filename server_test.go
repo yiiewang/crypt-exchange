@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,73 +15,31 @@ import (
 	"time"
 
 	"github.com/cloakscn/crypto-exchange/engine"
+	"github.com/cloakscn/crypto-exchange/ledger"
 	"github.com/cloakscn/crypto-exchange/wal"
-	"github.com/labstack/echo"
 )
 
-func newEchoWithExchange(ex *Exchange) *echo.Echo {
-	e := echo.New()
-	e.HTTPErrorHandler = httpErrorHandler
-	registerRoutes(e, ex)
-	return e
-}
-
-func callHTTP(t *testing.T, e *echo.Echo, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	return rec
-}
-
-func mustCountWALRecords(t *testing.T, path string) int {
-	t.Helper()
-	w, err := wal.Open(path)
-	if err != nil {
-		t.Fatalf("open WAL for count: %v", err)
-	}
-	defer func() {
-		if err := w.Close(); err != nil {
-			t.Fatalf("close WAL: %v", err)
-		}
-	}()
-	batches, err := w.ReadAll()
-	if err != nil {
-		t.Fatalf("read WAL: %v", err)
-	}
-	return len(batches)
-}
-
 func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
+	cfg := engine.DefaultEngineConfig()
 	path := filepath.Join(t.TempDir(), "wal.log")
 	ex, err := NewExchangeWithWAL(path)
 	if err != nil {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
+	bootstrapTradingExchange(t, ex)
 	e := newEchoWithExchange(ex)
 
-	limitHeaders := map[string]string{
-		"Idempotency-Key": "http-limit-key",
-		"X-Client-ID":     "http-client",
-	}
-	limitBody := `{"type":"LIMIT","bid":true,"size":10,"price":10000,"market":"ETH"}`
-	if rec := callHTTP(t, e, http.MethodPost, "/order", limitBody, limitHeaders); rec.Code != http.StatusOK {
+	limitHeaders := authHeaders("http-limit-key")
+	limitBodyStr := limitBody(3, "persist-bid", true, "10", "10000")
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBodyStr, limitHeaders); rec.Code != http.StatusOK {
 		t.Fatalf("place limit status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := callHTTP(t, e, http.MethodPost, "/order",
-		`{"type":"LIMIT","bid":false,"size":5,"price":11000,"market":"ETH"}`, nil); rec.Code != http.StatusOK {
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(2, "persist-ask", false, "5", "11000"), authHeaders("http-ask-key")); rec.Code != http.StatusOK {
 		t.Fatalf("place ask status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	marketHeaders := map[string]string{
-		"Idempotency-Key": "http-market-key",
-		"X-Client-ID":     "http-client",
-	}
-	marketBody := `{"type":"MARKET","bid":true,"size":2,"market":"ETH"}`
-	rec := callHTTP(t, e, http.MethodPost, "/order", marketBody, marketHeaders)
+	marketHeaders := authHeaders("http-market-key")
+	marketReqBody := marketBody(3, "persist-buy", true, "2")
+	rec := doHTTP(t, e, http.MethodPost, "/order", marketReqBody, marketHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("market status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -96,26 +53,25 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 		firstMarket.Matches[0].Price != 11000 || firstMarket.Matches[0].Size != 2 {
 		t.Fatalf("unexpected market matches: %+v", firstMarket.Matches)
 	}
-	cancelHeaders := map[string]string{
-		"Idempotency-Key": "http-cancel-key",
-		"X-Client-ID":     "http-client",
-	}
-	if rec := callHTTP(t, e, http.MethodDelete, "/order/2", "", cancelHeaders); rec.Code != http.StatusOK {
+	cancelHeaders := authHeaders("http-cancel-key")
+	cancelHeaders["X-Account-ID"] = "2"
+	if rec := doHTTP(t, e, http.MethodDelete, "/order/2", "", cancelHeaders); rec.Code != http.StatusOK {
 		t.Fatalf("cancel status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if err := ex.CloseWithError(); err != nil {
 		t.Fatalf("CloseWithError: %v", err)
 	}
-	if got := mustCountWALRecords(t, path); got != 4 {
-		t.Fatalf("WAL records after first run = %d want 4", got)
+	if records := strictWALRecordsForRoot(t, path, cfg); len(records) != rootBootstrapWALRecords+4 {
+		t.Fatalf("WAL records after first run = %d want %d", len(records), rootBootstrapWALRecords+4)
 	}
 
 	ex, err = NewExchangeWithWAL(path)
 	if err != nil {
 		t.Fatalf("restart NewExchangeWithWAL: %v", err)
 	}
+	t.Cleanup(func() { _ = ex.CloseWithError() })
 	e = newEchoWithExchange(ex)
-	rec = callHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
+	rec = doHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("book after restart status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -129,10 +85,10 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 		t.Fatalf("unexpected restored book: %+v", book)
 	}
 
-	if rec := callHTTP(t, e, http.MethodPost, "/order", limitBody, limitHeaders); rec.Code != http.StatusOK {
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBodyStr, limitHeaders); rec.Code != http.StatusOK {
 		t.Fatalf("replay limit status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = callHTTP(t, e, http.MethodPost, "/order", marketBody, marketHeaders)
+	rec = doHTTP(t, e, http.MethodPost, "/order", marketReqBody, marketHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("replay market status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -145,14 +101,13 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 	if len(replayMarket.Matches) != 1 || replayMarket.Matches[0] != firstMarket.Matches[0] {
 		t.Fatalf("replayed matches differ: first=%+v replay=%+v", firstMarket.Matches, replayMarket.Matches)
 	}
-	if rec := callHTTP(t, e, http.MethodDelete, "/order/2", "", cancelHeaders); rec.Code != http.StatusOK {
+	if rec := doHTTP(t, e, http.MethodDelete, "/order/2", "", cancelHeaders); rec.Code != http.StatusOK {
 		t.Fatalf("replay cancel status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := callHTTP(t, e, http.MethodPost, "/order",
-		`{"type":"LIMIT","bid":true,"size":10,"price":10001,"market":"ETH"}`, limitHeaders); rec.Code != http.StatusBadRequest {
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(3, "persist-bid", true, "10", "10001"), limitHeaders); rec.Code != http.StatusBadRequest {
 		t.Fatalf("idempotency conflict status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = callHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
+	rec = doHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
 	var afterBook OrderbookRep
 	if err := json.Unmarshal(rec.Body.Bytes(), &afterBook); err != nil {
 		t.Fatalf("decode book after replay: %v", err)
@@ -161,61 +116,82 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 		afterBook.Bids[0].Size != 10 || len(afterBook.Asks) != 0 {
 		t.Fatalf("replay changed book: %+v", afterBook)
 	}
-	if got := mustCountWALRecordsAfterClose(t, ex, path); got != 4 {
-		t.Fatalf("replay/conflict appended WAL records: got %d want 4", got)
-	}
-}
-
-func mustCountWALRecordsAfterClose(t *testing.T, ex *Exchange, path string) int {
-	t.Helper()
 	if err := ex.CloseWithError(); err != nil {
 		t.Fatalf("CloseWithError: %v", err)
 	}
-	return mustCountWALRecords(t, path)
+	if records := strictWALRecordsForRoot(t, path, cfg); len(records) != rootBootstrapWALRecords+4 {
+		t.Fatalf("replay/conflict appended WAL records: got %d want %d", len(records), rootBootstrapWALRecords+4)
+	}
 }
 
-func TestHTTPPersistenceFailureReturns500AndFailStops(t *testing.T) {
+func TestHTTPBusinessRejectionDoesNotWriteWAL(t *testing.T) {
+	cfg := engine.DefaultEngineConfig()
 	path := filepath.Join(t.TempDir(), "wal.log")
 	ex, err := NewExchangeWithWAL(path)
 	if err != nil {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
+	bootstrapTradingExchange(t, ex)
 	e := newEchoWithExchange(ex)
-	defer func() {
-		if err := ex.CloseWithError(); err != nil {
-			t.Fatalf("CloseWithError: %v", err)
-		}
-	}()
 
-	firstBody := `{"type":"LIMIT","bid":true,"size":92233720368547758.07,"price":10000,"market":"ETH"}`
-	if rec := callHTTP(t, e, http.MethodPost, "/order", firstBody, nil); rec.Code != http.StatusOK {
-		t.Fatalf("first huge limit status=%d body=%s", rec.Code, rec.Body.String())
+	// Unknown account rejection is command-level, not fail-stop.
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(99, "no-acct", true, "1", "10000"), authHeaders("biz-noacct")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown account status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	secondBody := `{"type":"LIMIT","bid":true,"size":1,"price":10000,"market":"ETH"}`
-	if rec := callHTTP(t, e, http.MethodPost, "/order", secondBody, nil); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("overflow status=%d want 500 body=%s", rec.Code, rec.Body.String())
+	// Insufficient balance rejection.
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(2, "too-big", true, "1000000000.00", "9000"), authHeaders("biz-balance")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("insufficient balance status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := callHTTP(t, e, http.MethodPost, "/order",
-		`{"type":"LIMIT","bid":true,"size":1,"price":9999,"market":"ETH"}`, nil); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("write after fail-stop status=%d want 500 body=%s", rec.Code, rec.Body.String())
+	// Engine remains healthy and can commit a valid order.
+	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(3, "valid-after-reject", true, "1", "10000"), authHeaders("biz-valid")); rec.Code != http.StatusOK {
+		t.Fatalf("valid order after reject status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := callHTTP(t, e, http.MethodDelete, "/order/1", "", nil); rec.Code != http.StatusInternalServerError {
-		t.Fatalf("cancel after fail-stop status=%d want 500 body=%s", rec.Code, rec.Body.String())
+	if err := ex.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
 	}
-	rec := callHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("safe query after fail-stop status=%d body=%s", rec.Code, rec.Body.String())
+	if records := strictWALRecordsForRoot(t, path, cfg); len(records) != rootBootstrapWALRecords+1 {
+		t.Fatalf("business rejections wrote WAL: records=%d want %d", len(records), rootBootstrapWALRecords+1)
 	}
-	var book OrderbookRep
-	if err := json.Unmarshal(rec.Body.Bytes(), &book); err != nil {
-		t.Fatalf("decode book: %v", err)
+}
+
+func TestErrorStatusMapsInternalAndFailStopTo500(t *testing.T) {
+	if got := errorStatus(fmt.Errorf("wrapped: %w", engine.ErrEngineFailed)); got != http.StatusInternalServerError {
+		t.Fatalf("fail-stop status = %d want 500", got)
 	}
-	if len(book.Bids) != 1 || book.Bids[0].Id != 1 {
-		t.Fatalf("unexpected book after fail-stop: %+v", book)
+	if got := errorStatus(fmt.Errorf("wrapped: %w", engine.ErrInternalState)); got != http.StatusInternalServerError {
+		t.Fatalf("internal status = %d want 500", got)
 	}
-	if got := mustCountWALRecordsAfterClose(t, ex, path); got != 2 {
-		t.Fatalf("WAL records after WAL-success/Apply-failure = %d want 2", got)
+	if got := errorStatus(engine.ErrIdempotencyConflict); got != http.StatusBadRequest {
+		t.Fatalf("business status = %d want 400", got)
 	}
+	if got := errorStatus(engine.ErrEngineClosed); got != http.StatusServiceUnavailable {
+		t.Fatalf("closed status = %d want 503", got)
+	}
+	if got := errorStatus(fmt.Errorf("wrapped: %w", ledger.ErrResourceLimit)); got != http.StatusBadRequest {
+		t.Fatalf("resource limit status = %d want 400", got)
+	}
+	if status, msg := errorResponse(engine.ErrEngineClosed); status != http.StatusServiceUnavailable || msg != "engine closed" {
+		t.Fatalf("closed response = %d %q", status, msg)
+	}
+	if status, msg := errorResponse(engine.ErrEngineFailed); status != http.StatusInternalServerError || msg != "internal error" {
+		t.Fatalf("fail-stop response = %d %q", status, msg)
+	}
+	if status, msg := errorResponse(engine.ErrInsufficientLiquidity); status != http.StatusBadRequest || msg != "insufficient liquidity" {
+		t.Fatalf("insufficient liquidity response = %d %q", status, msg)
+	}
+}
+
+func dirEntryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
 }
 
 func TestServerStartupFailureDoesNotServeAndReleasesWALLock(t *testing.T) {
@@ -224,11 +200,7 @@ func TestServerStartupFailureDoesNotServeAndReleasesWALLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
-	e := newEchoWithExchange(ex)
-	if rec := callHTTP(t, e, http.MethodPost, "/order",
-		`{"type":"LIMIT","bid":true,"size":1,"price":10000,"market":"ETH"}`, nil); rec.Code != http.StatusOK {
-		t.Fatalf("place status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	bootstrapTradingExchange(t, ex)
 	if err := ex.CloseWithError(); err != nil {
 		t.Fatalf("CloseWithError: %v", err)
 	}
@@ -241,138 +213,44 @@ func TestServerStartupFailureDoesNotServeAndReleasesWALLock(t *testing.T) {
 	if err := os.WriteFile(path, corrupted, 0o600); err != nil {
 		t.Fatalf("write corrupted WAL: %v", err)
 	}
+	dir := filepath.Dir(path)
+	beforeEntries := dirEntryNames(t, dir)
 
-	if _, err := NewExchangeWithWAL(path); !errors.Is(err, wal.ErrCRCMismatch) {
-		t.Fatalf("startup error = %v, want %v", err, wal.ErrCRCMismatch)
+	if _, err := NewExchangeWithWAL(path); !errors.Is(err, wal.ErrCRCMismatch) || !errors.Is(err, wal.ErrCorruptWAL) {
+		t.Fatalf("startup error = %v, want ErrCRCMismatch/ErrCorruptWAL", err)
 	}
 	if err := runServer("127.0.0.1:0", path); !errors.Is(err, wal.ErrCRCMismatch) {
 		t.Fatalf("runServer error = %v, want startup corruption error", err)
 	}
-	// Startup failure must have closed/released the WAL lock.
-	w, err := wal.Open(path)
-	if w != nil {
-		_ = w.Close()
+	if afterEntries := dirEntryNames(t, dir); len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("directory entries changed after startup failure: %v -> %v", beforeEntries, afterEntries)
 	}
-	if !errors.Is(err, wal.ErrCRCMismatch) {
+	// Startup failure must have closed/released the WAL lock without creating .lock.
+	if _, err := wal.OpenStrict(path); !errors.Is(err, wal.ErrCRCMismatch) || errors.Is(err, wal.ErrLocked) {
 		t.Fatalf("WAL lock not released after startup failure: %v", err)
+	}
+	if afterEntries := dirEntryNames(t, dir); len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("OpenStrict probe changed directory entries: %v -> %v", beforeEntries, afterEntries)
 	}
 }
 
 func TestServeListenerShutdownStopsHTTPThenClosesWAL(t *testing.T) {
+	cfg := engine.DefaultEngineConfig()
 	path := filepath.Join(t.TempDir(), "wal.log")
 	ex, err := NewExchangeWithWAL(path)
 	if err != nil {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
+	bootstrapTradingExchange(t, ex)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	stop := make(chan struct{})
 	done := make(chan error, 1)
-	go func() {
-		done <- serveListener(ln, ex, stop)
-	}()
-
-	url := "http://" + ln.Addr().String() + "/order"
-	var resp *http.Response
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		req, reqErr := http.NewRequest(http.MethodPost, url,
-			bytes.NewBufferString(`{"type":"LIMIT","bid":true,"size":5,"price":10000,"market":"ETH"}`))
-		if reqErr != nil {
-			t.Fatalf("new request: %v", reqErr)
-		}
-		req.Header.Set("Content-Type", "application/json")
-		client := &http.Client{Timeout: time.Second}
-		resp, err = client.Do(req)
-		if err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not start: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("HTTP place status=%d body=%s", resp.StatusCode, body)
-	}
-	if !bytes.Contains(body, []byte("limit order placed")) {
-		t.Fatalf("unexpected response body: %s", body)
-	}
-
-	// Book query over HTTP while running.
-	bookResp, err := http.Get("http://" + ln.Addr().String() + "/book/ETH")
-	if err != nil {
-		t.Fatalf("book request: %v", err)
-	}
-	bookBody, _ := io.ReadAll(bookResp.Body)
-	_ = bookResp.Body.Close()
-	if bookResp.StatusCode != http.StatusOK ||
-		!bytes.Contains(bookBody, []byte(`"totalBidVolume":5`)) {
-		t.Fatalf("book status=%d body=%s", bookResp.StatusCode, bookBody)
-	}
-
-	close(stop)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serveListener returned error: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for graceful shutdown")
-	}
-
-	// HTTP listener must no longer accept requests.
-	client := &http.Client{Timeout: 200 * time.Millisecond}
-	if _, err := client.Get("http://" + ln.Addr().String() + "/book/ETH"); err == nil {
-		t.Fatal("HTTP server still accepted requests after shutdown")
-	}
-	// WAL must be closed (lock released) and data durable/recoverable.
-	if got := mustCountWALRecords(t, path); got != 1 {
-		t.Fatalf("WAL records after shutdown = %d want 1", got)
-	}
-	ex2, err := NewExchangeWithWAL(path)
-	if err != nil {
-		t.Fatalf("restart after shutdown: %v", err)
-	}
-	e2 := newEchoWithExchange(ex2)
-	rec := callHTTP(t, e2, http.MethodGet, "/book/ETH", "", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("recovered book status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var book OrderbookRep
-	if err := json.Unmarshal(rec.Body.Bytes(), &book); err != nil {
-		t.Fatalf("decode recovered book: %v", err)
-	}
-	if len(book.Bids) != 1 || book.Bids[0].Size != 5 || book.TotalBidVolume != 5 {
-		t.Fatalf("unexpected recovered book: %+v", book)
-	}
-	if err := ex2.CloseWithError(); err != nil {
-		t.Fatalf("close restarted exchange: %v", err)
-	}
-}
-
-func TestServeListenerWaitsForInFlightRequestBeforeClosingWAL(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wal.log")
-	ex, err := NewExchangeWithWAL(path)
-	if err != nil {
-		t.Fatalf("NewExchangeWithWAL: %v", err)
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	stop := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- serveListener(ln, ex, stop)
-	}()
+	go func() { done <- serveListener(ln, ex, stop) }()
 	baseURL := "http://" + ln.Addr().String()
 
-	// Wait until the HTTP server is accepting requests.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		resp, err := http.Get(baseURL + "/book/ETH")
@@ -389,15 +267,113 @@ func TestServeListenerWaitsForInFlightRequestBeforeClosingWAL(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Send a request body in two parts so the handler is blocked in JSON
-	// decoding while shutdown is initiated. The leading whitespace forces the
-	// HTTP transport to flush a chunk before the JSON object is complete.
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/order", bytes.NewBufferString(limitBody(3, "srv-cid", true, "5", "10000")))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range authHeaders("srv-limit") {
+		req.Header.Set(k, v)
+	}
+	resp, err := (&http.Client{Timeout: time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("place request: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("limit order placed")) {
+		t.Fatalf("HTTP place status=%d body=%s", resp.StatusCode, body)
+	}
+	bookResp, err := http.Get(baseURL + "/book/ETH")
+	if err != nil {
+		t.Fatalf("book request: %v", err)
+	}
+	bookBody, _ := io.ReadAll(bookResp.Body)
+	_ = bookResp.Body.Close()
+	if bookResp.StatusCode != http.StatusOK || !bytes.Contains(bookBody, []byte(`"totalBidVolume":5`)) {
+		t.Fatalf("book status=%d body=%s", bookResp.StatusCode, bookBody)
+	}
+
+	close(stop)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveListener returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for graceful shutdown")
+	}
+	client := &http.Client{Timeout: 200 * time.Millisecond}
+	if _, err := client.Get(baseURL + "/book/ETH"); err == nil {
+		t.Fatal("HTTP server still accepted requests after shutdown")
+	}
+	if records := strictWALRecordsForRoot(t, path, cfg); len(records) != rootBootstrapWALRecords+1 {
+		t.Fatalf("WAL records after shutdown = %d want %d", len(records), rootBootstrapWALRecords+1)
+	}
+	ex2, err := NewExchangeWithWAL(path)
+	if err != nil {
+		t.Fatalf("restart after shutdown: %v", err)
+	}
+	t.Cleanup(func() { _ = ex2.CloseWithError() })
+	e2 := newEchoWithExchange(ex2)
+	rec := doHTTP(t, e2, http.MethodGet, "/book/ETH", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("recovered book status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var book OrderbookRep
+	if err := json.Unmarshal(rec.Body.Bytes(), &book); err != nil {
+		t.Fatalf("decode recovered book: %v", err)
+	}
+	if len(book.Bids) != 1 || book.Bids[0].Size != 5 || book.TotalBidVolume != 5 {
+		t.Fatalf("unexpected recovered book: %+v", book)
+	}
+	if err := ex2.CloseWithError(); err != nil {
+		t.Fatalf("close restarted exchange: %v", err)
+	}
+}
+
+func TestStage36ServerShutdownOrder(t *testing.T) {
+	cfg := engine.DefaultEngineConfig()
+	path := filepath.Join(t.TempDir(), "wal.log")
+	ex, err := NewExchangeWithWAL(path)
+	if err != nil {
+		t.Fatalf("NewExchangeWithWAL: %v", err)
+	}
+	bootstrapTradingExchange(t, ex)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- serveListener(ln, ex, stop) }()
+	baseURL := "http://" + ln.Addr().String()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := http.Get(baseURL + "/book/ETH")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not start: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	pr, pw := io.Pipe()
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/order", pr)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range authHeaders("inflight-key") {
+		req.Header.Set(k, v)
+	}
 	respCh := make(chan *http.Response, 1)
 	errCh := make(chan error, 1)
 	go func() {
@@ -414,29 +390,22 @@ func TestServeListenerWaitsForInFlightRequestBeforeClosingWAL(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 
-	// Begin graceful shutdown while the request is still being processed.
 	close(stop)
 	select {
 	case err := <-done:
 		t.Fatalf("serveListener returned before active request completed: %v", err)
 	case <-time.After(150 * time.Millisecond):
 	}
-
 	// Engine and WAL must still be open/locked while the active handler waits.
-	if w, err := wal.Open(path); err == nil {
-		_ = w.Close()
-		t.Fatal("WAL was closed while an accepted HTTP request was still active")
-	} else if !errors.Is(err, wal.ErrLocked) {
-		t.Fatalf("WAL lock state during shutdown = %v, want %v", err, wal.ErrLocked)
+	if _, err := wal.OpenStrict(path); !errors.Is(err, wal.ErrLocked) {
+		t.Fatalf("WAL lock state during shutdown = %v, want ErrLocked", err)
 	}
-
-	if _, err := pw.Write([]byte(`"price":10000,"market":"ETH"}`)); err != nil {
+	if _, err := pw.Write([]byte(`"price":10000,"market":"ETH","accountId":3,"clientOrderId":"inflight-cid"}`)); err != nil {
 		t.Fatalf("write remaining request body: %v", err)
 	}
 	if err := pw.Close(); err != nil {
 		t.Fatalf("close request body: %v", err)
 	}
-
 	var resp *http.Response
 	select {
 	case resp = <-respCh:
@@ -458,20 +427,85 @@ func TestServeListenerWaitsForInFlightRequestBeforeClosingWAL(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for shutdown after active request completed")
 	}
-	if got := mustCountWALRecords(t, path); got != 1 {
-		t.Fatalf("WAL records after in-flight shutdown = %d want 1", got)
+	if records := strictWALRecordsForRoot(t, path, cfg); len(records) != rootBootstrapWALRecords+1 {
+		t.Fatalf("WAL records after in-flight shutdown = %d want %d", len(records), rootBootstrapWALRecords+1)
 	}
 }
 
-func TestErrorStatusMapsInternalAndFailStopTo500(t *testing.T) {
-	if got := errorStatus(fmt.Errorf("wrapped: %w", engine.ErrEngineFailed)); got != http.StatusInternalServerError {
-		t.Fatalf("fail-stop status = %d want 500", got)
+func TestStage36ServerStartupNoSideEffects(t *testing.T) {
+	t.Run("invalid config creates nothing", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "nested", "data", "wal.log")
+		cfg := ExchangeConfig{Engine: engine.EngineConfig{}, DefaultMarket: MarketETH}
+		if err := runServerWithConfig("127.0.0.1:0", path, cfg); err == nil {
+			t.Fatal("runServerWithConfig accepted empty markets")
+		}
+		if _, err := os.Stat(filepath.Join(root, "nested")); !os.IsNotExist(err) {
+			t.Fatalf("invalid config created directory: %v", err)
+		}
+	})
+	t.Run("invalid default market creates nothing", func(t *testing.T) {
+		root := t.TempDir()
+		path := filepath.Join(root, "nested", "wal.log")
+		cfg := DefaultExchangeConfig()
+		cfg.DefaultMarket = Market("UNKNOWN")
+		if err := runServerWithConfig("127.0.0.1:0", path, cfg); err == nil {
+			t.Fatal("runServerWithConfig accepted unknown default market")
+		}
+		if _, err := os.Stat(filepath.Join(root, "nested")); !os.IsNotExist(err) {
+			t.Fatalf("invalid default market created directory: %v", err)
+		}
+	})
+	t.Run("legacy data directory unchanged", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "wal.log")
+		snapPath := engine.SnapshotPathForWAL(path)
+		if err := os.WriteFile(snapPath, []byte("CXSNlegacy"), 0o600); err != nil {
+			t.Fatalf("write legacy snapshot: %v", err)
+		}
+		beforeEntries := dirEntryNames(t, dir)
+		beforeBytes, err := os.ReadFile(snapPath)
+		if err != nil {
+			t.Fatalf("read legacy snapshot: %v", err)
+		}
+		err = runServerWithConfig("127.0.0.1:0", path, DefaultExchangeConfig())
+		if err == nil || !errors.Is(err, wal.ErrLegacySnapshotFormat) {
+			t.Fatalf("runServer error = %v, want ErrLegacySnapshotFormat", err)
+		}
+		if afterEntries := dirEntryNames(t, dir); len(afterEntries) != len(beforeEntries) {
+			t.Fatalf("directory entries changed: %v -> %v", beforeEntries, afterEntries)
+		}
+		afterBytes, err := os.ReadFile(snapPath)
+		if err != nil {
+			t.Fatalf("read snapshot after failure: %v", err)
+		}
+		if string(afterBytes) != string(beforeBytes) {
+			t.Fatal("legacy snapshot bytes changed")
+		}
+	})
+}
+
+func TestStage36ServerStartupListenFailureKeepsCreatedWAL(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("busy listen: %v", err)
 	}
-	if got := errorStatus(fmt.Errorf("wrapped: %w", engine.ErrInternalState)); got != http.StatusInternalServerError {
-		t.Fatalf("internal status = %d want 500", got)
+	defer busy.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sub", "wal.log")
+	err = runServerWithConfig(busy.Addr().String(), path, DefaultExchangeConfig())
+	if err == nil {
+		t.Fatal("runServerWithConfig unexpectedly succeeded on busy address")
 	}
-	if got := errorStatus(engine.ErrIdempotencyConflict); got != http.StatusBadRequest {
-		t.Fatalf("business status = %d want 400", got)
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Fatalf("created WAL missing after listen failure: %v", statErr)
+	}
+	if entries := dirEntryNames(t, filepath.Dir(path)); len(entries) != 1 || entries[0] != "wal.log" {
+		t.Fatalf("unexpected data directory entries: %v", entries)
+	}
+	// WAL lock must be released and the created WAL readable via OpenStrict.
+	if records := strictWALRecordsForRoot(t, path, engine.DefaultEngineConfig()); len(records) != 0 {
+		t.Fatalf("created WAL records = %d, want 0", len(records))
 	}
 }
 

@@ -28,8 +28,8 @@ accountVersionChanges
 | `walSequence` | uint64 | `>=1`，由 WAL 权威分配；Batch 中写入值必须等于实际预期序号 |
 | `commandSequence` | uint64 | `>=1`；每个成功状态变更 Batch 都有 |
 | `commandType` | string | 只允许 §4 的白名单 |
-| `requestId` | string | 非空；所有命令强制要求 |
-| `idempotencyKey` | string | 非空；必须与 `idempotencyResult` 成对出现 |
+| `requestId` | string | 非空；1–128 字节 ASCII 可见字符 `0x21..0x7E`；所有命令强制要求 |
+| `idempotencyKey` | string | 非空；1–128 字节 ASCII 可见字符 `0x21..0x7E`；必须与 `idempotencyResult` 成对出现 |
 | `events` | array | 非空数组；元素固定为 `{type,data}` |
 | `createdAt` | int64 | Unix milliseconds，`>=0` |
 | `idempotencyResult` | object | 必须与 `idempotencyKey` 成对出现；按 §7 校验 |
@@ -139,7 +139,7 @@ OrderPartiallyFilled, OrderFilled, OrderCanceled
 
 ## 6. 字段级 Payload 契约
 
-所有字段除明确可为空或允许零值外均必填。所有实体 ID 从 1 起。所有金额为资产最小单位整数。所有订单均为 Funded 订单，必须存在账户与 Reservation 语义；订单事件不携带来源标记。
+所有字段除明确可为空或允许零值外均必填。所有实体 ID 从 1 起。所有金额为资产最小单位整数。所有订单均为 Funded 订单，必须存在账户与 Reservation 语义；订单事件不携带来源标记。所有 payload 中的 `requestId` 与 Batch `requestId` 同受约束：非空、1–128 字节 ASCII 可见字符 `0x21..0x7E`。
 
 ### 6.1 订单与成交事件（全部 MARKET）
 
@@ -199,10 +199,10 @@ retentionPolicy, resultKind
 
 | 字段 | 约束 |
 |---|---|
-| `clientId` | string，可为空 |
-| `key` | 非空 string，且等于 Batch 的 `idempotencyKey` |
+| `clientId` | string，非空；1–64 字节 ASCII 可见字符 `0x21..0x7E` |
+| `key` | 非空；1–128 字节 ASCII 可见字符 `0x21..0x7E`，且等于 Batch 的 `idempotencyKey` |
 | `scope` | §4.2 白名单，且等于 CommandType |
-| `requestHash` | `[32]uint8`，JSON 为 32 个 `0..255` 整数数组 |
+| `requestHash` | `[32]uint8`，JSON 为 32 个 `0..255` 整数数组；由命令规范化编码的 SHA-256 计算（编码与固定测试向量见 Stage 3.6 规格 §4.2/§4.3），不得依赖 JSON 序列化顺序 |
 | `executionStatus` | `SUCCEEDED` 或 `REJECTED` |
 | `originalResponseSummary` | `{httpStatus:int32, outcome:非空 string, message:string}` |
 | `walSequence` | `uint64 >=1`，等于所在 Batch 的 `walSequence` |
@@ -304,7 +304,7 @@ Quote Journal 来源 `(TRADE_SETTLEMENT, tradeId, 1)`，Base Journal 来源 `(TR
 | 金额类 | `int64`，资产最小单位整数；按本文正数与合法零值规则校验 |
 | `PriceTicks`、`QtyUnits` | `int64` |
 | `Asset.Scale` | `uint8`，范围 0–18，创建后不可变 |
-| Market 精度 | `uint8`，必须为正 |
+| Market 精度 | `PriceScale`、`QtyScale`、`TickSize`、`LotSize` 均为 `int64`，必须为正；配置语义见 Stage 3.6 规格 §5.1 |
 | `SourceOrdinal` | `uint32`，从 1 起 |
 | 时间 | `int64` Unix milliseconds |
 | Hash | `[32]uint8`，JSON 为 32 个整数数组；禁止 hex/base64 字符串 |
@@ -345,7 +345,7 @@ Quote Journal 来源 `(TRADE_SETTLEMENT, tradeId, 1)`，Base Journal 来源 `(TR
 
 1. WAL Frame 由固定长度 Header、payload 与 CRC32 组成；Frame Timestamp、Event Timestamp 与 `Batch.CreatedAt` 是不同字段，单位为 Unix milliseconds。
 2. WAL 写入必须使用原子序号接口：调用方观察 `NextSequence`，写入方在自身锁内再次验证 `expected == last+1`，随后写入并 fsync。
-3. 只有确认不完整的尾帧可以截断；完整帧的 CRC、解码、结构或序号错误必须失败，不得静默跳过。
+3. Stage 3.6 严格启动路径不接受不完整尾帧：任何残尾、截断帧、CRC/解码/结构或序号错误均启动失败，不得截断或修改原文件（历史「可截断不完整尾帧」规则不再适用于 Stage 3.6）；完整帧的 CRC、解码、结构或序号错误必须失败，不得静默跳过。Stage 3.6 严格打开状态机见 `docs/STAGE3_6_IMPLEMENTATION_SPEC.md` §6.3。
 4. 成功写入后返回实际 `walSequence`；调用方必须用返回值核对预期序号。
 5. 本文不定义旧数据扫描、迁移或历史格式读取能力；这些能力不属于 Stage 3 目标。
 
@@ -359,6 +359,6 @@ Quote Journal 来源 `(TRADE_SETTLEMENT, tradeId, 1)`，Base Journal 来源 `(TR
 - Settlement Group 闭合；
 - `accountVersionChanges` 与实际受影响账户集合精确一致；
 - 幂等冲突、永久保留和查询语义；
-- Snapshot 全量字段与恢复。
+- Snapshot 全量字段、`CXS3` 格式与恢复（见 `docs/STAGE3_6_IMPLEMENTATION_SPEC.md` §6.1/§6.3）。
 
 Stage 3.1 只覆盖单一 schema 的 DTO、严格 Codec 与 WAL 写入/读取入口；不得把后续 Apply 语义标为已覆盖。

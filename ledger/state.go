@@ -21,6 +21,7 @@ var (
 	ErrAssetNotFound          = errors.New("ledger: asset not found")
 	ErrAccountVersionMismatch = errors.New("ledger: account version mismatch")
 	ErrInvalidTransition      = errors.New("ledger: invalid state transition")
+	ErrInvalidIdempotency     = errors.New("ledger: invalid idempotency")
 )
 
 type StateStore struct {
@@ -40,6 +41,9 @@ type StateStore struct {
 	Orderbooks              map[string]*Orderbook
 	LastPlacementSeq        uint64
 	Control                 SystemControl
+	Cursors                 Cursors
+	IdempotencyIndex        map[IdempotencyKey]IdempotencyRecord
+	MaxIdempotencyEntries   uint64
 }
 
 type Account struct {
@@ -90,6 +94,10 @@ func NewStateStore() *StateStore {
 		Orders:                  make(map[uint64]Order),
 		Trades:                  make(map[uint64]Trade),
 		Orderbooks:              make(map[string]*Orderbook),
+		Cursors:                 NewCursors(),
+		IdempotencyIndex:        make(map[IdempotencyKey]IdempotencyRecord),
+		MaxIdempotencyEntries:   DefaultMaxIdempotencyEntries,
+		Control:                 SystemControl{ConfigHash: MarketsConfigHash(nil)},
 	}
 }
 
@@ -114,6 +122,9 @@ func (s *StateStore) Clone() *StateStore {
 		Orderbooks:              make(map[string]*Orderbook, len(s.Orderbooks)),
 		LastPlacementSeq:        s.LastPlacementSeq,
 		Control:                 s.Control,
+		Cursors:                 s.Cursors,
+		IdempotencyIndex:        make(map[IdempotencyKey]IdempotencyRecord, len(s.IdempotencyIndex)),
+		MaxIdempotencyEntries:   s.MaxIdempotencyEntries,
 	}
 	for id, account := range s.Accounts {
 		out.Accounts[id] = account
@@ -175,6 +186,9 @@ func (s *StateStore) Clone() *StateStore {
 		}
 		out.Orderbooks[market] = copied
 	}
+	for key, record := range s.IdempotencyIndex {
+		out.IdempotencyIndex[key] = cloneIdempotencyRecord(record)
+	}
 	return out
 }
 
@@ -187,8 +201,21 @@ func (s *StateStore) validateInvariants() error {
 		s.JournalSources == nil || s.Credits == nil ||
 		s.Reservations == nil || s.ReservationEntries == nil ||
 		s.ReservationEntrySources == nil || s.Markets == nil ||
-		s.Orders == nil || s.Trades == nil || s.Orderbooks == nil {
+		s.Orders == nil || s.Trades == nil || s.Orderbooks == nil ||
+		s.IdempotencyIndex == nil {
 		return fmt.Errorf("%w: nil state map", ErrInvalidState)
+	}
+	if s.MaxIdempotencyEntries == 0 {
+		return fmt.Errorf("%w: maxIdempotencyEntries must be >=1", ErrInvalidState)
+	}
+	if s.Control.ConfigHash != MarketsConfigHash(s.Markets) {
+		return fmt.Errorf("%w: control config hash does not match markets", ErrInvalidState)
+	}
+	if err := s.Cursors.ValidateState(s); err != nil {
+		return err
+	}
+	if err := validateIdempotencyIndex(s.IdempotencyIndex, s.MaxIdempotencyEntries); err != nil {
+		return err
 	}
 	for id, account := range s.Accounts {
 		if account.AccountID != id {

@@ -29,12 +29,15 @@ func registerRoutes(e *echo.Echo, ex *Exchange) {
 }
 
 func runServer(addr, walPath string) error {
-	if dir := filepath.Dir(walPath); dir != "." && dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create WAL directory: %w", err)
-		}
+	return runServerWithConfig(addr, walPath, DefaultExchangeConfig())
+}
+
+func runServerWithConfig(addr, walPath string, cfg ExchangeConfig) error {
+	// Phase A: validate configuration before any filesystem or network action.
+	if err := validateExchangeConfig(cfg); err != nil {
+		return fmt.Errorf("validate config: %w", err)
 	}
-	ex, err := NewExchangeWithWAL(walPath)
+	ex, err := NewExchangeWithWALConfig(walPath, cfg)
 	if err != nil {
 		return fmt.Errorf("initialize exchange: %w", err)
 	}

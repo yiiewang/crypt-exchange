@@ -31,19 +31,27 @@ func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*St
 	if len(batch.Events) == 0 {
 		return nil, fmt.Errorf("%w: events missing", ErrInvalidBatch)
 	}
+	if err := validateApplyEnvelope(current, batch, expected); err != nil {
+		return nil, err
+	}
 	if err := validateBatchEvents(batch); err != nil {
 		return nil, err
 	}
 
 	if batch.CommandType == wal.CommandSimulatedCredit {
-		return applySimulatedCreditBatch(current, batch)
+		working, err := applySimulatedCreditBatch(current, batch)
+		if err != nil {
+			return nil, err
+		}
+		return finishApply(current, working, batch)
 	}
 	switch batch.CommandType {
 	case wal.CommandPlaceLimit, wal.CommandPlaceMarket, wal.CommandCancel:
-		if isLegacyReservationBatch(batch) {
-			return applyReservationBatch(current, batch)
+		working, err := applyFundedOrderBatch(current, batch)
+		if err != nil {
+			return nil, err
 		}
-		return applyFundedOrderBatch(current, batch)
+		return finishApply(current, working, batch)
 	}
 	if _, ok := commandEventType(batch.CommandType); !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedCommand, batch.CommandType)
@@ -70,10 +78,7 @@ func ApplyBatch(current *StateStore, batch wal.EventBatch, expected uint64) (*St
 	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
 		return nil, err
 	}
-	if err := working.validateInvariants(); err != nil {
-		return nil, err
-	}
-	return working, nil
+	return finishApply(current, working, batch)
 }
 
 func validateBatchEvents(batch wal.EventBatch) error {
@@ -126,349 +131,6 @@ func buildJournalFromPayload(payload *wal.JournalPostedPayload, eventSequence, c
 	}
 }
 
-func applyReservationBatch(current *StateStore, batch wal.EventBatch) (*StateStore, error) {
-	if len(batch.Events) != 2 {
-		return nil, fmt.Errorf("%w: reservation batch requires exactly 2 events, got %d", ErrInvalidBatch, len(batch.Events))
-	}
-	var journalPayload *wal.JournalPostedPayload
-	var journalEventSequence uint64
-	var reservationEventType wal.EventType
-	var reservationPayload wal.EventPayload
-	var reservationEventSequence uint64
-	var market string
-	for _, event := range batch.Events {
-		if event.Data.Scope != wal.ScopeMarket || event.Data.Market == "" {
-			return nil, fmt.Errorf("%w: %s must be MARKET with non-empty market", ErrInvalidBatch, event.Type)
-		}
-		if market == "" {
-			market = event.Data.Market
-		} else if market != event.Data.Market {
-			return nil, fmt.Errorf("%w: reservation batch market mismatch", ErrInvalidBatch)
-		}
-		switch event.Type {
-		case wal.EventJournalPosted:
-			if journalPayload != nil {
-				return nil, fmt.Errorf("%w: duplicate JournalPosted event", ErrInvalidBatch)
-			}
-			payload, ok := event.Data.Payload.(*wal.JournalPostedPayload)
-			if !ok || payload == nil {
-				return nil, fmt.Errorf("%w: JournalPosted payload type", ErrInvalidBatch)
-			}
-			journalPayload = payload
-			journalEventSequence = event.Data.EventSequence
-		case wal.EventReservationCreated, wal.EventReservationConsumed, wal.EventReservationReleased:
-			if reservationPayload != nil {
-				return nil, fmt.Errorf("%w: duplicate reservation event", ErrInvalidBatch)
-			}
-			reservationEventType = event.Type
-			reservationPayload = event.Data.Payload
-			reservationEventSequence = event.Data.EventSequence
-		default:
-			return nil, fmt.Errorf("%w: event %q not allowed in reservation batch", ErrInvalidBatch, event.Type)
-		}
-	}
-	if journalPayload == nil || reservationPayload == nil {
-		return nil, fmt.Errorf("%w: reservation batch requires JournalPosted and reservation event", ErrInvalidBatch)
-	}
-	journal := buildJournalFromPayload(journalPayload, journalEventSequence, batch.CommandSequence)
-	if err := validateJournalFields(journal); err != nil {
-		return nil, err
-	}
-	if _, exists := current.Journals[journal.JournalID]; exists {
-		return nil, fmt.Errorf("%w: %d", ErrDuplicateJournal, journal.JournalID)
-	}
-	if _, exists := current.JournalSources[journalSourceKey(journal)]; exists {
-		return nil, fmt.Errorf("%w: %+v", ErrDuplicateSource, journalSourceKey(journal))
-	}
-
-	switch reservationEventType {
-	case wal.EventReservationCreated:
-		if batch.CommandType != wal.CommandPlaceLimit && batch.CommandType != wal.CommandPlaceMarket {
-			return nil, fmt.Errorf("%w: ReservationCreated requires PLACE_LIMIT or PLACE_MARKET", ErrInvalidBatch)
-		}
-		payload, ok := reservationPayload.(*wal.ReservationCreatedPayload)
-		if !ok || payload == nil {
-			return nil, fmt.Errorf("%w: ReservationCreated payload type", ErrInvalidBatch)
-		}
-		return applyReservationCreatedBatch(current, batch, journal, payload, reservationEventSequence)
-	case wal.EventReservationConsumed:
-		if batch.CommandType != wal.CommandPlaceLimit && batch.CommandType != wal.CommandPlaceMarket {
-			return nil, fmt.Errorf("%w: ReservationConsumed requires PLACE_LIMIT or PLACE_MARKET", ErrInvalidBatch)
-		}
-		payload, ok := reservationPayload.(*wal.ReservationConsumedPayload)
-		if !ok || payload == nil {
-			return nil, fmt.Errorf("%w: ReservationConsumed payload type", ErrInvalidBatch)
-		}
-		if journal.SourceType != wal.JournalTradeSettlement {
-			return nil, fmt.Errorf("%w: ReservationConsumed requires TRADE_SETTLEMENT journal", ErrInvalidReservation)
-		}
-		return applyReservationMutationBatch(current, batch, journal, *payload, MutationConsumed, reservationEventSequence)
-	case wal.EventReservationReleased:
-		payload, ok := reservationPayload.(*wal.ReservationReleasedPayload)
-		if !ok || payload == nil {
-			return nil, fmt.Errorf("%w: ReservationReleased payload type", ErrInvalidBatch)
-		}
-		switch payload.SourceType {
-		case wal.ReservationOrderCancellation:
-			if batch.CommandType != wal.CommandCancel {
-				return nil, fmt.Errorf("%w: ORDER_CANCELLATION release requires CANCEL", ErrInvalidBatch)
-			}
-			if journal.SourceType != wal.JournalOrderCancellation {
-				return nil, fmt.Errorf("%w: ORDER_CANCELLATION release requires ORDER_CANCELLATION journal", ErrInvalidReservation)
-			}
-		case wal.ReservationTradeSettlement:
-			if batch.CommandType != wal.CommandPlaceLimit && batch.CommandType != wal.CommandPlaceMarket {
-				return nil, fmt.Errorf("%w: TRADE_SETTLEMENT release requires PLACE_LIMIT or PLACE_MARKET", ErrInvalidBatch)
-			}
-			if journal.SourceType != wal.JournalTradeSettlement {
-				return nil, fmt.Errorf("%w: TRADE_SETTLEMENT release requires TRADE_SETTLEMENT journal", ErrInvalidReservation)
-			}
-		default:
-			return nil, fmt.Errorf("%w: ReservationReleased sourceType %q", ErrInvalidReservation, payload.SourceType)
-		}
-		return applyReservationMutationBatch(current, batch, journal,
-			wal.ReservationConsumedPayload(*payload), MutationReleased, reservationEventSequence)
-	default:
-		return nil, fmt.Errorf("%w: reservation event %q", ErrUnsupportedEvent, reservationEventType)
-	}
-}
-
-func applyReservationCreatedBatch(current *StateStore, batch wal.EventBatch, journal Journal,
-	payload *wal.ReservationCreatedPayload, eventSequence uint64) (*StateStore, error) {
-	if payload.ReservationID == 0 || payload.AccountID == 0 || payload.OrderID == 0 ||
-		!validAssetID(payload.AssetID) || payload.InitialAmount <= 0 ||
-		payload.RemainingAmount != payload.InitialAmount ||
-		payload.ConsumedAmount != 0 || payload.ReleasedAmount != 0 ||
-		payload.Status != wal.ReservationActive || payload.Version != 1 ||
-		payload.FundingJournalID == 0 || payload.SourceOrdinal != 1 {
-		return nil, fmt.Errorf("%w: ReservationCreated fields invalid", ErrInvalidReservation)
-	}
-	account, ok := current.Accounts[payload.AccountID]
-	if !ok {
-		return nil, fmt.Errorf("%w: %d", ErrAccountNotFound, payload.AccountID)
-	}
-	if account.Type != wal.AccountUser || account.Status != wal.AccountActive {
-		return nil, fmt.Errorf("%w: reservation account %d must be ACTIVE USER", ErrInvalidTransition, payload.AccountID)
-	}
-	asset, ok := current.Assets[payload.AssetID]
-	if !ok {
-		return nil, fmt.Errorf("%w: %q", ErrAssetNotFound, payload.AssetID)
-	}
-	if asset.Status != wal.AssetActive {
-		return nil, fmt.Errorf("%w: asset %q is not ACTIVE", ErrInvalidTransition, payload.AssetID)
-	}
-	if _, exists := current.Reservations[payload.ReservationID]; exists {
-		return nil, fmt.Errorf("%w: reservation %d exists", ErrInvalidReservation, payload.ReservationID)
-	}
-	reservation := Reservation{
-		ReservationID:   payload.ReservationID,
-		AccountID:       payload.AccountID,
-		OrderID:         payload.OrderID,
-		AssetID:         payload.AssetID,
-		InitialAmount:   payload.InitialAmount,
-		RemainingAmount: payload.RemainingAmount,
-		ConsumedAmount:  payload.ConsumedAmount,
-		ReleasedAmount:  payload.ReleasedAmount,
-		Version:         payload.Version,
-		Status:          payload.Status,
-	}
-	if journal.JournalID != payload.FundingJournalID {
-		return nil, fmt.Errorf("%w: fundingJournalId mismatch", ErrInvalidReservation)
-	}
-	if err := validateFundingJournal(journal, reservation, current.Accounts); err != nil {
-		return nil, err
-	}
-	entry := ReservationEntry{
-		ReservationID:   payload.ReservationID,
-		EventSequence:   eventSequence,
-		CommandSequence: batch.CommandSequence,
-		SourceType:      wal.ReservationOrderFunding,
-		SourceID:        payload.OrderID,
-		SourceOrdinal:   1,
-		MutationType:    MutationCreated,
-		Reason:          reservationReasonOrderFunding,
-		Amount:          payload.InitialAmount,
-		RemainingBefore: 0,
-		RemainingAfter:  payload.InitialAmount,
-		JournalID:       payload.FundingJournalID,
-	}
-	if err := validateReservationEntryFields(entry); err != nil {
-		return nil, err
-	}
-	entryKey := reservationEntryKey(entry)
-	if _, exists := current.ReservationEntries[entryKey]; exists {
-		return nil, fmt.Errorf("%w: duplicate reservation entry", ErrInvalidReservation)
-	}
-	sourceKey := reservationEntrySourceKey(entry)
-	if _, exists := current.ReservationEntrySources[sourceKey]; exists {
-		return nil, fmt.Errorf("%w: duplicate reservation entry source", ErrInvalidReservation)
-	}
-
-	working := current.Clone()
-	if working == nil {
-		return nil, fmt.Errorf("%w: clone returned nil", ErrInvalidState)
-	}
-	if err := projectJournal(journal, working.Accounts, working.Assets, working.Balances, working.SystemBalances); err != nil {
-		return nil, err
-	}
-	working.Journals[journal.JournalID] = journal
-	working.JournalSources[journalSourceKey(journal)] = journal.JournalID
-	working.Reservations[reservation.ReservationID] = reservation
-	working.ReservationEntries[entryKey] = entry
-	working.ReservationEntrySources[sourceKey] = entryKey
-
-	affected := make(map[uint64]uint64, len(journal.Postings))
-	for _, posting := range journal.Postings {
-		affected[posting.AccountID] = working.Accounts[posting.AccountID].Sequence
-	}
-	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
-		return nil, err
-	}
-	if err := working.validateInvariants(); err != nil {
-		return nil, err
-	}
-	return working, nil
-}
-
-func applyReservationMutationBatch(current *StateStore, batch wal.EventBatch, journal Journal,
-	payload wal.ReservationConsumedPayload, mutation MutationType, eventSequence uint64) (*StateStore, error) {
-	if payload.ReservationID == 0 || payload.SourceID == 0 || payload.SourceOrdinal == 0 ||
-		payload.JournalID == 0 || payload.Amount <= 0 ||
-		payload.RemainingBefore < 0 || payload.RemainingAfter < 0 {
-		return nil, fmt.Errorf("%w: reservation mutation fields invalid", ErrInvalidReservation)
-	}
-	if !validReservationSourceType(payload.SourceType) || !validReservationReason(payload.Reason) {
-		return nil, fmt.Errorf("%w: reservation mutation enums invalid", ErrInvalidReservation)
-	}
-	switch mutation {
-	case MutationConsumed:
-		if payload.SourceType != wal.ReservationTradeSettlement ||
-			payload.Reason != wal.ReservationReasonTradeSettlement {
-			return nil, fmt.Errorf("%w: ReservationConsumed source/reason", ErrInvalidReservation)
-		}
-	case MutationReleased:
-		switch payload.SourceType {
-		case wal.ReservationOrderCancellation:
-			if payload.Reason != wal.ReservationReasonOrderCancellation {
-				return nil, fmt.Errorf("%w: ORDER_CANCELLATION release reason", ErrInvalidReservation)
-			}
-		case wal.ReservationTradeSettlement:
-			if payload.Reason != wal.ReservationReasonPriceImprovement {
-				return nil, fmt.Errorf("%w: TRADE_SETTLEMENT release reason", ErrInvalidReservation)
-			}
-		default:
-			return nil, fmt.Errorf("%w: ReservationReleased sourceType %q", ErrInvalidReservation, payload.SourceType)
-		}
-	default:
-		return nil, fmt.Errorf("%w: mutation type %q", ErrInvalidReservation, mutation)
-	}
-	reservation, exists := current.Reservations[payload.ReservationID]
-	if !exists {
-		return nil, fmt.Errorf("%w: reservation %d not found", ErrInvalidReservation, payload.ReservationID)
-	}
-	if reservation.Status != wal.ReservationActive || reservation.RemainingAmount <= 0 {
-		return nil, fmt.Errorf("%w: reservation %d is not ACTIVE", ErrInvalidReservation, payload.ReservationID)
-	}
-	if payload.RemainingBefore != reservation.RemainingAmount ||
-		payload.Amount > payload.RemainingBefore ||
-		payload.RemainingAfter != payload.RemainingBefore-payload.Amount {
-		return nil, fmt.Errorf("%w: reservation %d remaining chain invalid", ErrInvalidReservation, payload.ReservationID)
-	}
-	if journal.JournalID != payload.JournalID ||
-		journal.ReservationID != payload.ReservationID ||
-		journal.AssetID != reservation.AssetID ||
-		journal.SourceType != wal.JournalSourceType(payload.SourceType) ||
-		journal.SourceID != payload.SourceID {
-		return nil, fmt.Errorf("%w: reservation %d journal link mismatch", ErrInvalidReservation, payload.ReservationID)
-	}
-	if payload.SourceType == wal.ReservationOrderCancellation {
-		if err := validateCancelJournal(journal, reservation, payload.Amount, current.Accounts); err != nil {
-			return nil, err
-		}
-	} else if err := validateTradeSettlementPostings(journal, reservation, payload.Amount, current.Accounts); err != nil {
-		return nil, err
-	}
-
-	updated := reservation
-	updated.RemainingAmount = payload.RemainingAfter
-	if mutation == MutationConsumed {
-		next, ok := checkedAddInt64(updated.ConsumedAmount, payload.Amount)
-		if !ok {
-			return nil, fmt.Errorf("%w: reservation %d consumed overflow", ErrInvalidReservation, payload.ReservationID)
-		}
-		updated.ConsumedAmount = next
-	} else {
-		next, ok := checkedAddInt64(updated.ReleasedAmount, payload.Amount)
-		if !ok {
-			return nil, fmt.Errorf("%w: reservation %d released overflow", ErrInvalidReservation, payload.ReservationID)
-		}
-		updated.ReleasedAmount = next
-	}
-	if updated.Version == math.MaxUint64 {
-		return nil, fmt.Errorf("%w: reservation %d version overflow", ErrInvalidReservation, payload.ReservationID)
-	}
-	updated.Version++
-	if updated.RemainingAmount == 0 {
-		updated.Status = wal.ReservationClosed
-	} else {
-		updated.Status = wal.ReservationActive
-	}
-	if err := validateReservationRecord(updated, current.Accounts, current.Assets); err != nil {
-		return nil, err
-	}
-
-	entry := ReservationEntry{
-		ReservationID:   payload.ReservationID,
-		EventSequence:   eventSequence,
-		CommandSequence: batch.CommandSequence,
-		SourceType:      payload.SourceType,
-		SourceID:        payload.SourceID,
-		SourceOrdinal:   payload.SourceOrdinal,
-		MutationType:    mutation,
-		Reason:          payload.Reason,
-		Amount:          payload.Amount,
-		RemainingBefore: payload.RemainingBefore,
-		RemainingAfter:  payload.RemainingAfter,
-		JournalID:       payload.JournalID,
-	}
-	if err := validateReservationEntryFields(entry); err != nil {
-		return nil, err
-	}
-	entryKey := reservationEntryKey(entry)
-	if _, exists := current.ReservationEntries[entryKey]; exists {
-		return nil, fmt.Errorf("%w: duplicate reservation entry", ErrInvalidReservation)
-	}
-	sourceKey := reservationEntrySourceKey(entry)
-	if _, exists := current.ReservationEntrySources[sourceKey]; exists {
-		return nil, fmt.Errorf("%w: duplicate reservation entry source", ErrInvalidReservation)
-	}
-
-	working := current.Clone()
-	if working == nil {
-		return nil, fmt.Errorf("%w: clone returned nil", ErrInvalidState)
-	}
-	if err := projectJournal(journal, working.Accounts, working.Assets, working.Balances, working.SystemBalances); err != nil {
-		return nil, err
-	}
-	working.Journals[journal.JournalID] = journal
-	working.JournalSources[journalSourceKey(journal)] = journal.JournalID
-	working.Reservations[updated.ReservationID] = updated
-	working.ReservationEntries[entryKey] = entry
-	working.ReservationEntrySources[sourceKey] = entryKey
-
-	affected := make(map[uint64]uint64, len(journal.Postings))
-	for _, posting := range journal.Postings {
-		affected[posting.AccountID] = working.Accounts[posting.AccountID].Sequence
-	}
-	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
-		return nil, err
-	}
-	if err := working.validateInvariants(); err != nil {
-		return nil, err
-	}
-	return working, nil
-}
-
 func applySimulatedCreditBatch(current *StateStore, batch wal.EventBatch) (*StateStore, error) {
 	if len(batch.Events) != 2 {
 		return nil, fmt.Errorf("%w: SIMULATED_CREDIT requires exactly 2 events, got %d", ErrInvalidBatch, len(batch.Events))
@@ -516,7 +178,8 @@ func applySimulatedCreditBatch(current *StateStore, batch wal.EventBatch) (*Stat
 		return nil, fmt.Errorf("%w: simulated credit requestId does not match batch", ErrInvalidBatch)
 	}
 	if creditPayload.CreditID == 0 || creditPayload.AccountID == 0 || creditPayload.JournalID == 0 ||
-		creditPayload.SourceID == 0 || creditPayload.SourceOrdinal != 1 ||
+		creditPayload.SourceID == 0 || creditPayload.SourceID != creditPayload.CreditID ||
+		creditPayload.SourceOrdinal != 1 ||
 		creditPayload.SourceType != wal.JournalSimulatedCredit ||
 		!validAssetID(creditPayload.AssetID) || creditPayload.Amount <= 0 {
 		return nil, fmt.Errorf("%w: simulated credit fields invalid", ErrInvalidBatch)
@@ -610,9 +273,6 @@ func applySimulatedCreditBatch(current *StateStore, batch wal.EventBatch) (*Stat
 		affected[posting.AccountID] = account.Sequence
 	}
 	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, affected); err != nil {
-		return nil, err
-	}
-	if err := working.validateInvariants(); err != nil {
 		return nil, err
 	}
 	return working, nil
@@ -813,10 +473,12 @@ func applyFundsModePrepared(state *StateStore, event wal.Event) (map[uint64]uint
 		return nil, fmt.Errorf("%w: FundsModePrepared controlVersion %d current %d",
 			ErrInvalidTransition, payload.ControlVersion, state.Control.ControlVersion)
 	}
+	if payload.ConfigHash != state.Control.ConfigHash {
+		return nil, fmt.Errorf("%w: FundsModePrepared configHash mismatch", ErrInvalidTransition)
+	}
 	state.Control.ControlVersion = payload.ControlVersion
 	state.Control.FundsModeEnabled = payload.NewFlags.FundsModeEnabled
 	state.Control.FundsTradingEnabled = payload.NewFlags.FundsTradingEnabled
-	state.Control.ConfigHash = payload.ConfigHash
 	return map[uint64]uint64{}, nil
 }
 
@@ -844,10 +506,12 @@ func applyFundsTradingActivated(state *StateStore, event wal.Event) (map[uint64]
 		return nil, fmt.Errorf("%w: FundsTradingActivated controlVersion %d current %d",
 			ErrInvalidTransition, payload.ControlVersion, state.Control.ControlVersion)
 	}
+	if payload.ConfigHash != state.Control.ConfigHash {
+		return nil, fmt.Errorf("%w: FundsModePrepared configHash mismatch", ErrInvalidTransition)
+	}
 	state.Control.ControlVersion = payload.ControlVersion
 	state.Control.FundsModeEnabled = payload.NewFlags.FundsModeEnabled
 	state.Control.FundsTradingEnabled = payload.NewFlags.FundsTradingEnabled
-	state.Control.ConfigHash = payload.ConfigHash
 	return map[uint64]uint64{}, nil
 }
 

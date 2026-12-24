@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 
 	"github.com/cloakscn/crypto-exchange/domain"
+	"github.com/cloakscn/crypto-exchange/ledger"
+	"github.com/cloakscn/crypto-exchange/wal"
 )
 
 type OrderType string
@@ -24,9 +26,10 @@ const (
 	MarketETH Market = "ETH"
 )
 
-// Default ETH integration configuration. Production market precision remains
-// configuration-driven; these values preserve the existing Go/HTTP API numeric
-// representation (two decimal places) while all state is stored as fixed point.
+// Default ETH integration configuration (DEC-01). Production market precision
+// remains configuration-driven; these values preserve the existing Go/HTTP
+// API numeric representation (two decimal places) while all state is stored as
+// fixed point.
 const (
 	DefaultPriceScale int64             = 100
 	DefaultQtyScale   int64             = 100
@@ -42,10 +45,11 @@ var (
 	ErrInsufficientLiquidity = errors.New("insufficient liquidity")
 	ErrInvalidCommand        = errors.New("invalid command")
 	ErrReplyChannelRequired  = errors.New("reply channel must be buffered with capacity >= 1")
-	ErrIdempotencyConflict   = domain.ErrIdempotencyConflict
+	ErrIdempotencyConflict   = errors.New("idempotency conflict")
 	ErrInternalState         = errors.New("internal state error")
 	ErrEngineFailed          = errors.New("engine fail-stop")
 	ErrFailStop              = ErrEngineFailed
+	ErrSnapshotEmptyState    = errors.New("engine: snapshot empty state")
 )
 
 type CommandType uint8
@@ -54,25 +58,63 @@ const (
 	CmdPlaceOrder CommandType = iota + 1
 	CmdCancelOrder
 	CmdGetBook
+	CmdCreateAccount
+	CmdChangeAccountStatus
+	CmdCreateAsset
+	CmdChangeAssetStatus
+	CmdSimulatedCredit
+	CmdPrepareFundsMode
+	CmdActivateFundsTrading
 )
 
+// EngineConfig is the immutable Genesis configuration for an Engine. Markets
+// are the sole authority for market bindings and MaxIdempotencyEntries caps
+// the permanent IdempotencyIndex.
+type EngineConfig struct {
+	Markets               []ledger.MarketBinding
+	MaxIdempotencyEntries uint64
+}
+
+// DefaultMarketBinding returns the DEC-01 default ETH/USDT market binding.
+func DefaultMarketBinding() ledger.MarketBinding {
+	return ledger.MarketBinding{
+		Market:       string(MarketETH),
+		BaseAssetID:  "ETH",
+		QuoteAssetID: "USDT",
+		PriceScale:   DefaultPriceScale,
+		QtyScale:     DefaultQtyScale,
+		TickSize:     int64(DefaultTickSize),
+		LotSize:      int64(DefaultLotSize),
+	}
+}
+
+// DefaultEngineConfig returns the DEC-01/DEC-05 default Engine configuration.
+func DefaultEngineConfig() EngineConfig {
+	return EngineConfig{
+		Markets:               []ledger.MarketBinding{DefaultMarketBinding()},
+		MaxIdempotencyEntries: ledger.DefaultMaxIdempotencyEntries,
+	}
+}
+
 type PlaceOrderArgs struct {
-	Type   OrderType // 订单类型（市价单或限价单）
-	Bid    bool      // 是否为买方订单（true 为买，false 为卖）
-	Size   float64   // 旧版数量输入（仅在 UseFixedPoint=false 时使用）
-	Price  float64   // 旧版价格输入（仅限价单且 UseFixedPoint=false 时使用）
-	Market Market    // 交易市场
+	Type   OrderType // order type (MARKET or LIMIT)
+	Bid    bool      // true for buy side
+	Size   float64   // legacy float input (used only when UseFixedPoint=false)
+	Price  float64   // legacy float input (used only for LIMIT when UseFixedPoint=false)
+	Market Market    // market
 
 	// Stage 2.3.2 fixed-point boundary used by HTTP and new callers.
 	UseFixedPoint bool
 	PriceTicks    domain.PriceTicks
 	QtyUnits      domain.QtyUnits
 	ClientOrderID string
+	AccountID     uint64
 }
 
 type CancelOrderArgs struct {
-	Market  Market
-	OrderID int64
+	Market    Market
+	OrderID   uint64
+	AccountID uint64
 }
 
 type GetBookArgs struct {
@@ -86,9 +128,18 @@ type Command struct {
 	Place   *PlaceOrderArgs
 	Cancel  *CancelOrderArgs
 	GetBook *GetBookArgs
-	Reply   chan Reply
 
-	// Optional command-level idempotency metadata.
+	CreateAccount        *CreateAccountArgs
+	ChangeAccountStatus  *ChangeAccountStatusArgs
+	CreateAsset          *CreateAssetArgs
+	ChangeAssetStatus    *ChangeAssetStatusArgs
+	SimulatedCredit      *SimulatedCreditArgs
+	PrepareFundsMode     *PrepareFundsModeArgs
+	ActivateFundsTrading *ActivateFundsTradingArgs
+
+	Reply chan Reply
+
+	// Mandatory command-level idempotency metadata for write commands.
 	IdempotencyKey string
 	ClientID       string
 	RequestID      string
@@ -121,28 +172,49 @@ type Reply struct {
 	Book     *BookSnapshot
 	Err      error
 
-	// Stage 2.3.2 metadata (zero for non-event commands such as GET /book).
 	CommandSequence    uint64
 	WALSequence        uint64
 	EventSequenceStart uint64
 	EventSequenceEnd   uint64
 	OrderID            uint64
 	IdempotentReplay   bool
+
+	ManagementResult        *wal.ManagementResult
+	OriginalResponseSummary *wal.ResponseSummary
+	MatchesSummary          []wal.MatchSummary
 }
 
-// Engine is the single writer and sole owner of the published domain
+// Engine is the single writer and sole owner of the published ledger
 // StateStore. HTTP handlers must use Engine commands, never StateStore directly.
 type Engine struct {
-	state   atomic.Pointer[domain.StateStore]
-	markets map[Market]domain.MarketSpec
+	state   atomic.Pointer[ledger.StateStore]
+	markets map[Market]ledger.MarketBinding
 	seq     uint64
 	wal     walHandle
 	cleanup func() error
-	applyFn func(*domain.StateStore, domain.EventBatch) (*domain.StateStore, error)
 
-	snapshotPath  string
-	snapshotHooks snapshotHooks
-	snapshotMu    sync.Mutex
+	// applyFn defaults to ledger.ApplyBatch when nil. It is overridden only by
+	// package-internal tests (restored with defer; tests not parallel).
+	applyFn func(*ledger.StateStore, wal.EventBatch, uint64) (*ledger.StateStore, error)
+
+	// saveSnapshotFn is the Engine's snapshot persistence boundary. It defaults
+	// to ledger.SaveSnapshotFile and is overridden only by package-internal tests.
+	saveSnapshotFn func(path string, state *ledger.StateStore) error
+
+	// now returns command timestamps. It defaults to time.Now().UnixMilli and is
+	// replaced only by package-internal tests.
+	now func() int64
+
+	snapshotPath string
+
+	// lifecycleMu serializes Snapshot persistence with Close. It is the inner
+	// lock: while held, SaveSnapshot must not acquire mu, failMu, the command
+	// queue or WAL locks; it only reads the published atomic pointer and calls
+	// saveSnapshotFn.
+	lifecycleMu sync.Mutex
+	// closing is set before Close stops the command loop so that new
+	// SaveSnapshot calls and new commands are rejected deterministically.
+	closing atomic.Bool
 
 	cmds chan Command
 	stop chan struct{}
@@ -159,11 +231,15 @@ type Engine struct {
 
 // DefaultMarketSpec returns the compatibility default fixed-point spec.
 func DefaultMarketSpec() domain.MarketSpec {
+	return marketSpecFromBinding(DefaultMarketBinding())
+}
+
+func marketSpecFromBinding(binding ledger.MarketBinding) domain.MarketSpec {
 	return domain.MarketSpec{
-		PriceScale: DefaultPriceScale,
-		QtyScale:   DefaultQtyScale,
-		TickSize:   DefaultTickSize,
-		LotSize:    DefaultLotSize,
+		PriceScale: binding.PriceScale,
+		QtyScale:   binding.QtyScale,
+		TickSize:   domain.PriceTicks(binding.TickSize),
+		LotSize:    domain.QtyUnits(binding.LotSize),
 	}
 }
 
@@ -173,7 +249,8 @@ func defaultMarketSpecs() map[Market]domain.MarketSpec {
 	}
 }
 
-// MarketSpecFor returns the configured fixed-point spec for a market.
+// MarketSpecFor returns the compatibility fixed-point spec for a market in the
+// default configuration. New code must use Engine.MarketBindingFor.
 func MarketSpecFor(market Market) (domain.MarketSpec, error) {
 	spec, ok := defaultMarketSpecs()[market]
 	if !ok {
@@ -182,28 +259,36 @@ func MarketSpecFor(market Market) (domain.MarketSpec, error) {
 	return spec, nil
 }
 
-// MarketSpecFor returns this engine's fixed-point spec for a market.
+// MarketBindingFor returns this engine's immutable market binding.
+func (e *Engine) MarketBindingFor(market Market) (ledger.MarketBinding, bool) {
+	binding, ok := e.markets[market]
+	return binding, ok
+}
+
+// MarketSpecFor returns a pure value conversion of this engine's market
+// binding for callers that still need domain.MarketSpec.
 func (e *Engine) MarketSpecFor(market Market) (domain.MarketSpec, error) {
-	spec, ok := e.markets[market]
+	binding, ok := e.markets[market]
 	if !ok {
 		return domain.MarketSpec{}, ErrMarketNotFound
 	}
-	return spec, nil
+	return marketSpecFromBinding(binding), nil
 }
 
+// NewEngine creates a default-configured Engine backed by a temporary WAL
+// directory that is removed on Close. It panics if initialization fails,
+// preserving the historical convenience API.
 func NewEngine() *Engine {
-	return NewEngineWithMarketSpecs(defaultMarketSpecs())
-}
-
-// NewEngineWithMarketSpecs creates an Engine with explicit market specs backed
-// by a temporary WAL directory that is removed on Close.
-func NewEngineWithMarketSpecs(specs map[Market]domain.MarketSpec) *Engine {
-	return newEphemeralEngine(specs)
+	eng, err := NewEngineWithConfig(DefaultEngineConfig())
+	if err != nil {
+		panic(fmt.Sprintf("engine: initialize engine: %v", err))
+	}
+	return eng
 }
 
 // StateSnapshot returns an independent deep copy of the currently published
-// domain state. It is intended for inspection/tests; HTTP handlers do not use it.
-func (e *Engine) StateSnapshot() *domain.StateStore {
+// ledger state. It is intended for inspection/tests; HTTP handlers do not use it.
+func (e *Engine) StateSnapshot() *ledger.StateStore {
 	current := e.state.Load()
 	if current == nil {
 		return nil
@@ -211,28 +296,14 @@ func (e *Engine) StateSnapshot() *domain.StateStore {
 	return current.Clone()
 }
 
-func (e *Engine) currentState() *domain.StateStore {
-	current := e.state.Load()
-	if current == nil {
-		return domain.NewStateStore()
-	}
-	return current
-}
-
 func (e *Engine) run() {
+	// Closing the WAL and running cleanup is owned by CloseWithError so that
+	// in-progress Snapshot writes (which hold lifecycleMu) complete before the
+	// WAL lock is released or the ephemeral directory is removed.
 	defer func() {
-		var errs []error
-		if e.wal != nil {
-			if err := e.wal.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("engine: close WAL: %w", err))
-			}
+		if r := recover(); r != nil {
+			_ = e.failStop(fmt.Errorf("%w: run panic: %v", ErrInternalState, r))
 		}
-		if e.cleanup != nil {
-			if err := e.cleanup(); err != nil {
-				errs = append(errs, fmt.Errorf("engine: cleanup WAL: %w", err))
-			}
-		}
-		e.closeErr = errors.Join(errs...)
 		close(e.done)
 	}()
 	for {
@@ -270,6 +341,11 @@ func (e *Engine) execute(cmd Command) (reply Reply) {
 	}()
 
 	switch cmd.Type {
+	case CmdGetBook:
+		if cmd.GetBook == nil {
+			return Reply{Err: fmt.Errorf("%w: missing get book args", ErrInvalidCommand)}
+		}
+		return e.executeGetBook(*cmd.GetBook)
 	case CmdPlaceOrder:
 		if err := e.Failure(); err != nil {
 			return Reply{Err: err}
@@ -286,11 +362,62 @@ func (e *Engine) execute(cmd Command) (reply Reply) {
 			return Reply{Err: fmt.Errorf("%w: missing cancel order args", ErrInvalidCommand)}
 		}
 		return e.executeCancelOrder(cmd, *cmd.Cancel)
-	case CmdGetBook:
-		if cmd.GetBook == nil {
-			return Reply{Err: fmt.Errorf("%w: missing get book args", ErrInvalidCommand)}
+	case CmdCreateAccount:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
 		}
-		return e.executeGetBook(*cmd.GetBook)
+		if cmd.CreateAccount == nil {
+			return Reply{Err: fmt.Errorf("%w: missing create account args", ErrInvalidCommand)}
+		}
+		return e.executeCreateAccount(cmd, *cmd.CreateAccount)
+	case CmdChangeAccountStatus:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.ChangeAccountStatus == nil {
+			return Reply{Err: fmt.Errorf("%w: missing change account status args", ErrInvalidCommand)}
+		}
+		return e.executeChangeAccountStatus(cmd, *cmd.ChangeAccountStatus)
+	case CmdCreateAsset:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.CreateAsset == nil {
+			return Reply{Err: fmt.Errorf("%w: missing create asset args", ErrInvalidCommand)}
+		}
+		return e.executeCreateAsset(cmd, *cmd.CreateAsset)
+	case CmdChangeAssetStatus:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.ChangeAssetStatus == nil {
+			return Reply{Err: fmt.Errorf("%w: missing change asset status args", ErrInvalidCommand)}
+		}
+		return e.executeChangeAssetStatus(cmd, *cmd.ChangeAssetStatus)
+	case CmdSimulatedCredit:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.SimulatedCredit == nil {
+			return Reply{Err: fmt.Errorf("%w: missing simulated credit args", ErrInvalidCommand)}
+		}
+		return e.executeSimulatedCredit(cmd, *cmd.SimulatedCredit)
+	case CmdPrepareFundsMode:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.PrepareFundsMode == nil {
+			return Reply{Err: fmt.Errorf("%w: missing prepare funds mode args", ErrInvalidCommand)}
+		}
+		return e.executePrepareFundsMode(cmd, *cmd.PrepareFundsMode)
+	case CmdActivateFundsTrading:
+		if err := e.Failure(); err != nil {
+			return Reply{Err: err}
+		}
+		if cmd.ActivateFundsTrading == nil {
+			return Reply{Err: fmt.Errorf("%w: missing activate funds trading args", ErrInvalidCommand)}
+		}
+		return e.executeActivateFundsTrading(cmd, *cmd.ActivateFundsTrading)
 	default:
 		return Reply{Err: fmt.Errorf("%w: unknown command type %d", ErrInvalidCommand, cmd.Type)}
 	}
@@ -320,7 +447,7 @@ func (e *Engine) Enqueue(cmd Command) error {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	if e.closed {
+	if e.closed || e.closing.Load() {
 		return ErrEngineClosed
 	}
 
@@ -369,13 +496,39 @@ func (e *Engine) Close() {
 
 // CloseWithError is Close that also returns any WAL or cleanup close error
 // without ignoring it. It is idempotent.
+//
+// Ordering (Stage 3.6): set closing/closed and stop accepting commands, wait
+// for the single-writer loop to drain already queued commands, wait for any
+// in-progress SaveSnapshot (holding lifecycleMu) to finish, then close the WAL
+// and run cleanup. Queued SaveSnapshot calls that acquire lifecycleMu after
+// closing is set re-check it and return ErrEngineClosed without writing.
 func (e *Engine) CloseWithError() error {
 	e.closeOnce.Do(func() {
 		e.mu.Lock()
 		e.closed = true
+		e.closing.Store(true)
 		close(e.stop)
 		e.mu.Unlock()
 		<-e.done
+
+		// Wait for an in-progress SaveSnapshot to complete (including temp
+		// cleanup or rename). Queued saves will observe closing=true after
+		// acquiring the lock and return ErrEngineClosed without touching files.
+		e.lifecycleMu.Lock()
+		e.lifecycleMu.Unlock()
+
+		var errs []error
+		if e.wal != nil {
+			if err := e.wal.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("engine: close WAL: %w", err))
+			}
+		}
+		if e.cleanup != nil {
+			if err := e.cleanup(); err != nil {
+				errs = append(errs, fmt.Errorf("engine: cleanup WAL: %w", err))
+			}
+		}
+		e.closeErr = errors.Join(errs...)
 	})
 	return e.closeErr
 }

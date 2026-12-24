@@ -45,7 +45,7 @@ func TestNewStateStoreAndClone(t *testing.T) {
 		len(state.Orders) != 0 || len(state.Trades) != 0 || len(state.Orderbooks) != 0 {
 		t.Fatal("NewStateStore returned non-empty state")
 	}
-	if state.Control != (SystemControl{}) {
+	if state.Control != (SystemControl{ConfigHash: MarketsConfigHash(nil)}) {
 		t.Fatalf("initial control = %+v", state.Control)
 	}
 
@@ -79,7 +79,7 @@ func TestValidateInvariantsRejectsInvalidState(t *testing.T) {
 		s := NewStateStore()
 		s.Accounts[1] = validTestAccount(1, wal.AccountActive, 1)
 		s.Assets["BTC"] = validTestAsset("BTC")
-		s.Control = SystemControl{ControlVersion: 1, FundsModeEnabled: true}
+		s.Control = SystemControl{ControlVersion: 1, FundsModeEnabled: true, ConfigHash: MarketsConfigHash(nil)}
 		return s
 	}
 	cases := []struct {
@@ -159,10 +159,10 @@ func TestValidateInvariantsRejectsInvalidState(t *testing.T) {
 			s.Balances[BalanceKey{AccountID: 1, AssetID: "BTC"}] = Balance{Available: -1}
 		}},
 		{"trading_without_mode", func(s *StateStore) {
-			s.Control = SystemControl{FundsTradingEnabled: true}
+			s.Control = SystemControl{FundsTradingEnabled: true, ConfigHash: MarketsConfigHash(nil)}
 		}},
 		{"zero_version_nonzero_flags", func(s *StateStore) {
-			s.Control = SystemControl{FundsModeEnabled: true}
+			s.Control = SystemControl{FundsModeEnabled: true, ConfigHash: MarketsConfigHash(nil)}
 		}},
 	}
 	for _, tc := range cases {

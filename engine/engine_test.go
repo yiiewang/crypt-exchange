@@ -1,676 +1,342 @@
-package engine_test
+package engine
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/cloakscn/crypto-exchange/engine"
+	"github.com/cloakscn/crypto-exchange/ledger"
+	"github.com/cloakscn/crypto-exchange/wal"
 )
-
-func newTestEngine(t *testing.T) *engine.Engine {
-	t.Helper()
-	eng := engine.NewEngine()
-	t.Cleanup(eng.Close)
-	return eng
-}
-
-func placeLimit(t *testing.T, eng *engine.Engine, market engine.Market, bid bool, price, size float64) {
-	t.Helper()
-	_, err := eng.Submit(context.Background(), engine.Command{
-		Type: engine.CmdPlaceOrder,
-		Place: &engine.PlaceOrderArgs{
-			Type:   engine.LimitOrder,
-			Bid:    bid,
-			Price:  price,
-			Size:   size,
-			Market: market,
-		},
-	})
-	if err != nil {
-		t.Fatalf("place limit order failed: %v", err)
-	}
-}
-
-func getBook(t *testing.T, eng *engine.Engine, market engine.Market) engine.BookSnapshot {
-	t.Helper()
-	res, err := eng.Submit(context.Background(), engine.Command{
-		Type:    engine.CmdGetBook,
-		GetBook: &engine.GetBookArgs{Market: market},
-	})
-	if err != nil {
-		t.Fatalf("get book failed: %v", err)
-	}
-	if res.Book == nil {
-		t.Fatal("get book returned nil snapshot")
-	}
-	return *res.Book
-}
 
 func TestEngineConcurrentPlaceLimitOrders(t *testing.T) {
 	eng := newTestEngine(t)
-	const n = 50
+	bootstrapTrading(t, eng)
+	baseState := eng.StateSnapshot()
+	baseSeq := baseState.Cursors.LastAppliedWALSequence
 
+	start := make(chan struct{})
+	const n = 16
+	errs := make([]error, n)
 	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	seqs := make(chan uint64, n)
-
 	for i := 0; i < n; i++ {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
-			res, err := eng.Submit(context.Background(), engine.Command{
-				Type: engine.CmdPlaceOrder,
-				Place: &engine.PlaceOrderArgs{
-					Type:   engine.LimitOrder,
-					Bid:    true,
-					Price:  10_000,
-					Size:   1,
-					Market: engine.MarketETH,
-				},
-			})
-			if err != nil {
-				errs <- err
-				return
+			<-start
+			account := uint64(2)
+			bid := true
+			price := int64(800_000 + i*1000)
+			if i%2 == 1 {
+				account = 3
+				bid = false
+				price = int64(1_200_000 + i*1000)
 			}
-			if res.Sequence == 0 {
-				errs <- fmt.Errorf("expected non-zero sequence")
-				return
-			}
-			seqs <- res.Sequence
-		}()
+			cmd := limitOrderCommand(account, fmt.Sprintf("conc-cid-%d", i), fmt.Sprintf("conc-key-%d", i), bid, price, 100)
+			_, err := eng.Submit(context.Background(), cmd)
+			errs[i] = err
+		}(i)
 	}
+	close(start)
 	wg.Wait()
-	close(errs)
-	close(seqs)
-
-	for err := range errs {
-		t.Fatalf("concurrent place failed: %v", err)
-	}
-
-	seen := make(map[uint64]bool, n)
-	for seq := range seqs {
-		if seen[seq] {
-			t.Fatalf("duplicate sequence %d", seq)
-		}
-		seen[seq] = true
-	}
-	for i := uint64(1); i <= n; i++ {
-		if !seen[i] {
-			t.Fatalf("missing sequence %d", i)
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent order %d failed: %v", i, err)
 		}
 	}
-
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != n {
-		t.Fatalf("bids len = %d, want %d", len(book.Bids), n)
+	state := eng.StateSnapshot()
+	if state.Cursors.LastAppliedWALSequence != baseSeq+n {
+		t.Fatalf("WAL sequence = %d, want %d", state.Cursors.LastAppliedWALSequence, baseSeq+n)
 	}
-	if book.TotalBidVolume != float64(n) {
-		t.Fatalf("total bid volume = %v, want %d", book.TotalBidVolume, n)
+	if len(state.Orders) != n {
+		t.Fatalf("order count = %d, want %d", len(state.Orders), n)
 	}
-	if len(book.Asks) != 0 || book.TotalAskVolume != 0 {
-		t.Fatalf("unexpected asks: len=%d volume=%v", len(book.Asks), book.TotalAskVolume)
-	}
-}
-
-func TestEngineConcurrentCancelOrders(t *testing.T) {
-	eng := newTestEngine(t)
-	const n = 20
-
-	for i := 0; i < n; i++ {
-		placeLimit(t, eng, engine.MarketETH, true, 10_000, 1)
-	}
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != n {
-		t.Fatalf("bids len = %d, want %d", len(book.Bids), n)
-	}
-	ids := make([]int64, 0, n)
-	for _, order := range book.Bids {
-		ids = append(ids, order.ID)
-	}
-
-	var wg sync.WaitGroup
-	errs := make(chan error, n)
-	seqs := make(chan uint64, n)
-
-	for _, id := range ids {
-		id := id
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			res, err := eng.Submit(context.Background(), engine.Command{
-				Type: engine.CmdCancelOrder,
-				Cancel: &engine.CancelOrderArgs{
-					Market:  engine.MarketETH,
-					OrderID: id,
-				},
-			})
-			if err != nil {
-				errs <- fmt.Errorf("cancel %d: %w", id, err)
-				return
-			}
-			if res.Sequence == 0 {
-				errs <- fmt.Errorf("cancel %d: zero sequence", id)
-				return
-			}
-			seqs <- res.Sequence
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	close(seqs)
-
-	for err := range errs {
-		t.Fatal(err)
-	}
-	seen := make(map[uint64]bool, n)
-	for seq := range seqs {
-		if seen[seq] {
-			t.Fatalf("duplicate sequence %d", seq)
+	for id := uint64(1); id <= n; id++ {
+		if _, ok := state.Orders[id]; !ok {
+			t.Fatalf("missing order id %d", id)
 		}
-		seen[seq] = true
 	}
-	if len(seen) != n {
-		t.Fatalf("successful cancels = %d, want %d", len(seen), n)
-	}
-
-	book = getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 0 || book.TotalBidVolume != 0 {
-		t.Fatalf("book not empty after cancels: bids=%d volume=%v", len(book.Bids), book.TotalBidVolume)
-	}
-}
-
-func TestEngineDuplicateCancel(t *testing.T) {
-	eng := newTestEngine(t)
-	placeLimit(t, eng, engine.MarketETH, true, 10_000, 10)
-
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 1 {
-		t.Fatalf("bids len = %d, want 1", len(book.Bids))
-	}
-	orderID := book.Bids[0].ID
-
-	cancelCmd := engine.Command{
-		Type: engine.CmdCancelOrder,
-		Cancel: &engine.CancelOrderArgs{
-			Market:  engine.MarketETH,
-			OrderID: orderID,
-		},
-	}
-
-	res, err := eng.Submit(context.Background(), cancelCmd)
-	if err != nil {
-		t.Fatalf("first cancel failed: %v", err)
-	}
-	if res.Sequence == 0 {
-		t.Fatal("first cancel sequence is zero")
-	}
-
-	_, err = eng.Submit(context.Background(), cancelCmd)
-	if !errors.Is(err, engine.ErrOrderNotFound) {
-		t.Fatalf("second cancel error = %v, want %v", err, engine.ErrOrderNotFound)
-	}
-
-	book = getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 0 || book.TotalBidVolume != 0 {
-		t.Fatalf("book not empty after duplicate cancel: bids=%d volume=%v", len(book.Bids), book.TotalBidVolume)
-	}
-}
-
-func TestEngineCancelAndNewOrderConcurrentOrdering(t *testing.T) {
-	for iter := 0; iter < 20; iter++ {
-		t.Run(fmt.Sprintf("iter-%d", iter), func(t *testing.T) {
-			eng := engine.NewEngine()
-			defer eng.Close()
-
-			placeLimit(t, eng, engine.MarketETH, false, 10_000, 10)
-			book := getBook(t, eng, engine.MarketETH)
-			if len(book.Asks) != 1 {
-				t.Fatalf("asks len = %d, want 1", len(book.Asks))
-			}
-			sellID := book.Asks[0].ID
-
-			cancelCmd := engine.Command{
-				Type: engine.CmdCancelOrder,
-				Cancel: &engine.CancelOrderArgs{
-					Market:  engine.MarketETH,
-					OrderID: sellID,
-				},
-			}
-			marketCmd := engine.Command{
-				Type: engine.CmdPlaceOrder,
-				Place: &engine.PlaceOrderArgs{
-					Type:   engine.MarketOrder,
-					Bid:    true,
-					Size:   10,
-					Market: engine.MarketETH,
-				},
-			}
-
-			var (
-				wg        sync.WaitGroup
-				cancelRes engine.Reply
-				cancelErr error
-				marketRes engine.Reply
-				marketErr error
-				start     = make(chan struct{})
-			)
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				<-start
-				cancelRes, cancelErr = eng.Submit(context.Background(), cancelCmd)
-			}()
-			go func() {
-				defer wg.Done()
-				<-start
-				marketRes, marketErr = eng.Submit(context.Background(), marketCmd)
-			}()
-			close(start)
-			wg.Wait()
-
-			switch {
-			case cancelErr == nil:
-				// Cancel was processed first; the market order must find no liquidity.
-				if cancelRes.Sequence == 0 {
-					t.Fatal("cancel succeeded with zero sequence")
-				}
-				if !errors.Is(marketErr, engine.ErrInsufficientLiquidity) {
-					t.Fatalf("cancel succeeded, market order err = %v, want %v", marketErr, engine.ErrInsufficientLiquidity)
-				}
-			case errors.Is(cancelErr, engine.ErrOrderNotFound):
-				// Market order was processed first and consumed the resting ask.
-				if marketErr != nil {
-					t.Fatalf("cancel got ErrOrderNotFound but market order failed: %v", marketErr)
-				}
-				if marketRes.Sequence == 0 {
-					t.Fatal("market order succeeded with zero sequence")
-				}
-				if len(marketRes.Matches) != 1 {
-					t.Fatalf("matches len = %d, want 1", len(marketRes.Matches))
-				}
-				if marketRes.Matches[0].Price != 10_000 || marketRes.Matches[0].Size != 10 {
-					t.Fatalf("unexpected match: %+v", marketRes.Matches[0])
-				}
-			default:
-				t.Fatalf("unexpected cancel err = %v (market err = %v)", cancelErr, marketErr)
-			}
-
-			book = getBook(t, eng, engine.MarketETH)
-			if len(book.Asks) != 0 || len(book.Bids) != 0 {
-				t.Fatalf("book not empty: asks=%d bids=%d", len(book.Asks), len(book.Bids))
-			}
-			if book.TotalAskVolume != 0 || book.TotalBidVolume != 0 {
-				t.Fatalf("book volume not zero: ask=%v bid=%v", book.TotalAskVolume, book.TotalBidVolume)
-			}
-		})
-	}
-}
-
-func TestEnginePlaceAndGetBookConcurrent(t *testing.T) {
-	eng := newTestEngine(t)
-	const writers = 30
-	const readers = 30
-	const queriesPerReader = 10
-
-	var wg sync.WaitGroup
-	errs := make(chan error, writers+readers)
-
-	for i := 0; i < writers; i++ {
-		i := i
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := eng.Submit(context.Background(), engine.Command{
-				Type: engine.CmdPlaceOrder,
-				Place: &engine.PlaceOrderArgs{
-					Type:   engine.LimitOrder,
-					Bid:    true,
-					Price:  float64(10_000 + i),
-					Size:   1,
-					Market: engine.MarketETH,
-				},
-			})
-			if err != nil {
-				errs <- fmt.Errorf("place: %w", err)
-			}
-		}()
-	}
-
-	for i := 0; i < readers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < queriesPerReader; j++ {
-				res, err := eng.Submit(context.Background(), engine.Command{
-					Type:    engine.CmdGetBook,
-					GetBook: &engine.GetBookArgs{Market: engine.MarketETH},
-				})
-				if err != nil {
-					errs <- fmt.Errorf("get book: %w", err)
-					return
-				}
-				book := res.Book
-				if book == nil {
-					errs <- fmt.Errorf("nil book snapshot")
-					return
-				}
-
-				var askSum, bidSum float64
-				for _, order := range book.Asks {
-					if order.Size <= 0 {
-						errs <- fmt.Errorf("non-positive ask size: %v", order.Size)
-						return
-					}
-					askSum += order.Size
-				}
-				for _, order := range book.Bids {
-					if order.Size <= 0 {
-						errs <- fmt.Errorf("non-positive bid size: %v", order.Size)
-						return
-					}
-					bidSum += order.Size
-				}
-				if askSum != book.TotalAskVolume || bidSum != book.TotalBidVolume {
-					errs <- fmt.Errorf("inconsistent snapshot: askSum=%v totalAsk=%v bidSum=%v totalBid=%v",
-						askSum, book.TotalAskVolume, bidSum, book.TotalBidVolume)
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		t.Fatal(err)
-	}
-
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != writers {
-		t.Fatalf("bids len = %d, want %d", len(book.Bids), writers)
-	}
-	if book.TotalBidVolume != float64(writers) {
-		t.Fatalf("total bid volume = %v, want %d", book.TotalBidVolume, writers)
+	if _, err := ledger.EncodeSnapshotPayload(state); err != nil {
+		t.Fatalf("state invariants invalid: %v", err)
 	}
 }
 
 func TestEngineSubmitAfterClose(t *testing.T) {
-	eng := engine.NewEngine()
-	eng.Close()
-	eng.Close()
-
-	cmds := []engine.Command{
-		{
-			Type: engine.CmdPlaceOrder,
-			Place: &engine.PlaceOrderArgs{
-				Type:   engine.LimitOrder,
-				Bid:    true,
-				Price:  10_000,
-				Size:   1,
-				Market: engine.MarketETH,
-			},
-		},
-		{
-			Type: engine.CmdCancelOrder,
-			Cancel: &engine.CancelOrderArgs{
-				Market:  engine.MarketETH,
-				OrderID: 1,
-			},
-		},
-		{
-			Type:    engine.CmdGetBook,
-			GetBook: &engine.GetBookArgs{Market: engine.MarketETH},
-		},
-	}
-
-	for _, cmd := range cmds {
-		if _, err := eng.Submit(context.Background(), cmd); !errors.Is(err, engine.ErrEngineClosed) {
-			t.Fatalf("Submit after close error = %v, want %v", err, engine.ErrEngineClosed)
-		}
-	}
-
-	reply := make(chan engine.Reply, 1)
-	err := eng.Enqueue(engine.Command{
-		Type:    engine.CmdGetBook,
-		GetBook: &engine.GetBookArgs{Market: engine.MarketETH},
-		Reply:   reply,
-	})
-	if !errors.Is(err, engine.ErrEngineClosed) {
-		t.Fatalf("Enqueue after close error = %v, want %v", err, engine.ErrEngineClosed)
-	}
-}
-
-func TestEngineSnapshotIsolation(t *testing.T) {
 	eng := newTestEngine(t)
-	placeLimit(t, eng, engine.MarketETH, true, 10_000, 10)
-
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 1 || book.Bids[0].Size != 10 {
-		t.Fatalf("unexpected initial book: %+v", book)
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
 	}
-
-	book.Bids[0].Size = 999
-	book.Bids[0].ID = 0
-	book.TotalBidVolume = 999
-
-	fresh := getBook(t, eng, engine.MarketETH)
-	if len(fresh.Bids) != 1 {
-		t.Fatalf("bids len = %d, want 1", len(fresh.Bids))
+	_, err := eng.Submit(context.Background(), Command{
+		Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH},
+	})
+	if !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("GetBook after close error = %v, want ErrEngineClosed", err)
 	}
-	if fresh.Bids[0].Size != 10 || fresh.Bids[0].ID == 0 || fresh.TotalBidVolume != 10 {
-		t.Fatalf("snapshot mutation leaked into engine: %+v", fresh)
+	_, err = eng.Submit(context.Background(), limitOrderCommand(2, "cid", "after-close", true, 1_000_000, 100))
+	if !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("write after close error = %v, want ErrEngineClosed", err)
 	}
-}
-
-func TestEngineConcurrentSubmitAndClose(t *testing.T) {
-	eng := engine.NewEngine()
-	const workers = 20
-	const perWorker = 50
-
-	start := make(chan struct{})
-	errs := make(chan error, workers*perWorker)
-	var wg sync.WaitGroup
-
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			for j := 0; j < perWorker; j++ {
-				_, err := eng.Submit(context.Background(), engine.Command{
-					Type:    engine.CmdGetBook,
-					GetBook: &engine.GetBookArgs{Market: engine.MarketETH},
-				})
-				if err != nil && !errors.Is(err, engine.ErrEngineClosed) {
-					select {
-					case errs <- err:
-					default:
-					}
-					return
-				}
-			}
-		}()
-	}
-
-	closed := make(chan struct{})
-	go func() {
-		<-start
-		eng.Close()
-		close(closed)
-	}()
-	close(start)
-
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for submitters during Close")
-	}
-	select {
-	case <-closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for Close to return")
-	}
-
-	close(errs)
-	for err := range errs {
-		t.Fatalf("unexpected submit error during close: %v", err)
-	}
-
-	if _, err := eng.Submit(context.Background(), engine.Command{
-		Type:    engine.CmdGetBook,
-		GetBook: &engine.GetBookArgs{Market: engine.MarketETH},
-	}); !errors.Is(err, engine.ErrEngineClosed) {
-		t.Fatalf("Submit after Close error = %v, want %v", err, engine.ErrEngineClosed)
+	reply := make(chan Reply, 1)
+	if err := eng.Enqueue(Command{Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH}, Reply: reply}); !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("Enqueue after close error = %v, want ErrEngineClosed", err)
 	}
 }
 
 func TestEngineCloseDrainsQueuedCommands(t *testing.T) {
-	eng := engine.NewEngine()
-	const n = 50
+	eng := newTestEngine(t)
+	bootstrapTrading(t, eng)
 
-	replies := make([]chan engine.Reply, n)
-	for i := 0; i < n; i++ {
-		replies[i] = make(chan engine.Reply, 1)
-		err := eng.Enqueue(engine.Command{
-			Type: engine.CmdPlaceOrder,
-			Place: &engine.PlaceOrderArgs{
-				Type:   engine.LimitOrder,
-				Bid:    true,
-				Price:  10_000,
-				Size:   1,
-				Market: engine.MarketETH,
-			},
-			Reply: replies[i],
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+	var once sync.Once
+	eng.applyFn = func(state *ledger.StateStore, batch wal.EventBatch, expected uint64) (*ledger.StateStore, error) {
+		once.Do(func() {
+			close(entered)
+			<-gate
 		})
-		if err != nil {
-			t.Fatalf("enqueue %d: %v", i, err)
-		}
+		return ledger.ApplyBatch(state, batch, expected)
 	}
 
-	eng.Close()
+	reply1 := make(chan Reply, 1)
+	cmd1 := limitOrderCommand(2, "drain-1", "drain-key-1", true, 1_000_000, 100)
+	cmd1.Reply = reply1
+	if err := eng.Enqueue(cmd1); err != nil {
+		t.Fatalf("Enqueue cmd1: %v", err)
+	}
+	<-entered
 
-	for i, ch := range replies {
-		select {
-		case res := <-ch:
-			if res.Err != nil {
-				t.Fatalf("command %d failed: %v", i, res.Err)
-			}
-			if res.Sequence == 0 {
-				t.Fatalf("command %d has zero sequence", i)
-			}
-		default:
-			t.Fatalf("command %d was not processed before Close returned", i)
+	reply2 := make(chan Reply, 1)
+	cmd2 := limitOrderCommand(2, "drain-2", "drain-key-2", true, 1_100_000, 100)
+	cmd2.Reply = reply2
+	if err := eng.Enqueue(cmd2); err != nil {
+		t.Fatalf("Enqueue cmd2: %v", err)
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- eng.CloseWithError() }()
+	<-eng.stop
+	close(gate)
+
+	select {
+	case res := <-reply1:
+		if res.Err != nil {
+			t.Fatalf("cmd1 reply error: %v", res.Err)
 		}
+	case <-closeDone:
+		t.Fatal("engine closed before cmd1 replied")
+	}
+	result2, err := eng.Wait(context.Background(), reply2)
+	if err != nil {
+		t.Fatalf("cmd2 not drained before close: %v", err)
+	}
+	if result2.Err != nil {
+		t.Fatalf("cmd2 reply error: %v", result2.Err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
+	state := eng.StateSnapshot()
+	if len(state.Orders) != 2 {
+		t.Fatalf("drained orders = %d, want 2", len(state.Orders))
 	}
 }
 
 func TestEngineClientCancelDoesNotAbortEnqueuedCommand(t *testing.T) {
 	eng := newTestEngine(t)
+	bootstrapTrading(t, eng)
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+	var once sync.Once
+	eng.applyFn = func(state *ledger.StateStore, batch wal.EventBatch, expected uint64) (*ledger.StateStore, error) {
+		once.Do(func() {
+			close(entered)
+			<-gate
+		})
+		return ledger.ApplyBatch(state, batch, expected)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	reply := make(chan engine.Reply, 1)
-
-	err := eng.Enqueue(engine.Command{
-		Type: engine.CmdPlaceOrder,
-		Place: &engine.PlaceOrderArgs{
-			Type:   engine.LimitOrder,
-			Bid:    true,
-			Price:  10_000,
-			Size:   5,
-			Market: engine.MarketETH,
-		},
-		Reply: reply,
-	})
-	if err != nil {
-		t.Fatalf("enqueue failed: %v", err)
+	type result struct {
+		reply Reply
+		err   error
 	}
-
-	// Simulate the client disconnecting after the command was enqueued.
+	resCh := make(chan result, 1)
+	go func() {
+		reply, err := eng.Submit(ctx, limitOrderCommand(2, "cancel-ctx", "cancel-ctx-key", true, 1_000_000, 100))
+		resCh <- result{reply: reply, err: err}
+	}()
+	<-entered
 	cancel()
-
-	res, waitErr := eng.Wait(ctx, reply)
-	switch {
-	case waitErr == nil:
-		if res.Err != nil {
-			t.Fatalf("enqueued command failed: %v", res.Err)
-		}
-		if res.Sequence == 0 {
-			t.Fatal("expected non-zero sequence")
-		}
-	case errors.Is(waitErr, context.Canceled):
-		select {
-		case res = <-reply:
-			if res.Err != nil {
-				t.Fatalf("enqueued command failed: %v", res.Err)
-			}
-			if res.Sequence == 0 {
-				t.Fatal("expected non-zero sequence")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("engine did not complete enqueued command after waiter cancelled")
-		}
-	default:
-		t.Fatalf("Wait error = %v, want context.Canceled or reply", waitErr)
+	res := <-resCh
+	if !errors.Is(res.err, context.Canceled) {
+		t.Fatalf("Submit error = %v, want context.Canceled", res.err)
 	}
+	close(gate)
+	// The command stays queued/executing and must still publish.
+	waitForState(t, eng, func(s *ledger.StateStore) bool { return len(s.Orders) == 1 })
+}
 
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 1 || book.TotalBidVolume != 5 {
-		t.Fatalf("command was not applied: bids=%d volume=%v", len(book.Bids), book.TotalBidVolume)
+func waitForState(t *testing.T, eng *Engine, cond func(*ledger.StateStore) bool) *ledger.StateStore {
+	t.Helper()
+	for {
+		state := eng.StateSnapshot()
+		if cond(state) {
+			return state
+		}
+		// A bounded spin using another command round-trip avoids sleeps and
+		// ensures the single-writer goroutine has processed the pending command.
+		reply := submitCommand(t, eng, Command{Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH}})
+		_ = reply
+		state = eng.StateSnapshot()
+		if cond(state) {
+			return state
+		}
+		t.Fatal("condition not reached")
 	}
 }
 
-func TestEngineMarketOrderMultiLevel(t *testing.T) {
+func TestStage36StateSnapshotIsolation(t *testing.T) {
 	eng := newTestEngine(t)
+	bootstrapTrading(t, eng)
+	submitCommand(t, eng, limitOrderCommand(2, "snap-cid", "snap-key", true, 1_000_000, 100))
+	original := eng.StateSnapshot()
 
-	placeLimit(t, eng, engine.MarketETH, false, 10_000, 10)
-	placeLimit(t, eng, engine.MarketETH, false, 11_000, 5)
+	snap := eng.StateSnapshot()
+	acct := snap.Accounts[2]
+	acct.Status = wal.AccountFrozen
+	snap.Accounts[2] = acct
+	order := snap.Orders[1]
+	order.Status = ledger.OrderCanceled
+	snap.Orders[1] = order
+	delete(snap.Markets, "ETH")
+	snap.Control.FundsTradingEnabled = false
+	for key, record := range snap.IdempotencyIndex {
+		if record.Result.MatchesSummary != nil && len(*record.Result.MatchesSummary) == 0 {
+			_ = record
+		}
+		record.Result.RetentionPolicy = "mutated"
+		snap.IdempotencyIndex[key] = record
+		break
+	}
+	live := eng.StateSnapshot()
+	if !reflect.DeepEqual(original, live) {
+		t.Fatal("mutating StateSnapshot affected published engine state")
+	}
+	if live.Accounts[2].Status != wal.AccountActive || live.Orders[1].Status != ledger.OrderOpen {
+		t.Fatalf("published state corrupted: acct=%+v order=%+v", live.Accounts[2], live.Orders[1])
+	}
+}
 
-	res, err := eng.Submit(context.Background(), engine.Command{
-		Type: engine.CmdPlaceOrder,
-		Place: &engine.PlaceOrderArgs{
-			Type:   engine.MarketOrder,
-			Bid:    true,
-			Size:   12,
-			Market: engine.MarketETH,
+func TestEngineMarketBindingFor(t *testing.T) {
+	cfg := EngineConfig{
+		Markets: []ledger.MarketBinding{
+			{Market: "ETH", BaseAssetID: "ETH", QuoteAssetID: "USDT", PriceScale: 100, QtyScale: 100, TickSize: 1, LotSize: 1},
+			{Market: "ALT", BaseAssetID: "ALT", QuoteAssetID: "USDT", PriceScale: 1000, QtyScale: 1000, TickSize: 2, LotSize: 3},
 		},
-	})
-	if err != nil {
-		t.Fatalf("market order failed: %v", err)
+		MaxIdempotencyEntries: 100,
 	}
-	if res.Sequence == 0 {
-		t.Fatal("expected non-zero sequence")
+	eng := newTestEngineWithConfig(t, cfg)
+	binding, ok := eng.MarketBindingFor(Market("ALT"))
+	if !ok {
+		t.Fatal("ALT binding missing")
 	}
-	if len(res.Matches) != 2 {
-		t.Fatalf("matches len = %d, want 2", len(res.Matches))
+	if binding.PriceScale != 1000 || binding.TickSize != 2 || binding.LotSize != 3 {
+		t.Fatalf("unexpected ALT binding: %+v", binding)
 	}
-	if res.Matches[0].Price != 10_000 || res.Matches[0].Size != 10 {
-		t.Fatalf("first match = %+v, want price=10000 size=10", res.Matches[0])
+	if _, ok := eng.MarketBindingFor(Market("NOPE")); ok {
+		t.Fatal("unexpected binding for unknown market")
 	}
-	if res.Matches[1].Price != 11_000 || res.Matches[1].Size != 2 {
-		t.Fatalf("second match = %+v, want price=11000 size=2", res.Matches[1])
+	spec, err := eng.MarketSpecFor(Market("ALT"))
+	if err != nil || spec.PriceScale != 1000 || int64(spec.LotSize) != 3 {
+		t.Fatalf("MarketSpecFor conversion = %+v err=%v", spec, err)
 	}
+	if _, err := eng.MarketSpecFor(Market("NOPE")); !errors.Is(err, ErrMarketNotFound) {
+		t.Fatalf("unknown MarketSpecFor error = %v", err)
+	}
+}
 
-	book := getBook(t, eng, engine.MarketETH)
-	if len(book.Bids) != 0 || book.TotalBidVolume != 0 {
-		t.Fatalf("unexpected bids: len=%d volume=%v", len(book.Bids), book.TotalBidVolume)
+func TestStage36QueryNoStateMutation(t *testing.T) {
+	eng := newTestEngine(t)
+	bootstrapTrading(t, eng)
+	submitCommand(t, eng, limitOrderCommand(2, "q-cid", "q-key", true, 1_000_000, 100))
+	before := eng.StateSnapshot()
+	for i := 0; i < 20; i++ {
+		reply := submitCommand(t, eng, Command{Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH}})
+		if reply.Book == nil || reply.Book.TotalBidVolume != 1 {
+			t.Fatalf("query %d unexpected book: %+v", i, reply.Book)
+		}
 	}
-	if len(book.Asks) != 1 {
-		t.Fatalf("asks len = %d, want 1", len(book.Asks))
+	after := eng.StateSnapshot()
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("queries mutated state")
 	}
-	if book.Asks[0].Price != 11_000 || book.Asks[0].Size != 3 {
-		t.Fatalf("remaining ask = %+v, want price=11000 size=3", book.Asks[0])
+	if len(after.IdempotencyIndex) != len(before.IdempotencyIndex) {
+		t.Fatal("queries modified idempotency index")
 	}
-	if book.TotalAskVolume != 3 {
-		t.Fatalf("total ask volume = %v, want 3", book.TotalAskVolume)
+}
+
+func TestStage36DeterministicConcurrencyMatrix(t *testing.T) {
+	eng := newTestEngine(t)
+	bootstrapTrading(t, eng)
+	base := eng.StateSnapshot().Cursors.LastAppliedWALSequence
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			account := uint64(2)
+			bid := true
+			price := int64(700_000 + i*1000)
+			if i%2 == 1 {
+				account = 3
+				bid = false
+				price = int64(1_300_000 + i*1000)
+			}
+			_, err := eng.Submit(context.Background(), limitOrderCommand(account, fmt.Sprintf("matrix-cid-%d", i), fmt.Sprintf("matrix-key-%d", i), bid, price, 100))
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := eng.Submit(context.Background(), Command{Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH}})
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		if err := eng.SaveSnapshot(); err != nil {
+			errs <- err
+		}
+	}()
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent operation failed: %v", err)
+	}
+	state := eng.StateSnapshot()
+	if state.Cursors.LastAppliedWALSequence != base+8 {
+		t.Fatalf("WAL sequence = %d, want %d", state.Cursors.LastAppliedWALSequence, base+8)
+	}
+	if len(state.Orders) != 8 {
+		t.Fatalf("order count = %d, want 8", len(state.Orders))
+	}
+	if _, err := ledger.EncodeSnapshotPayload(state); err != nil {
+		t.Fatalf("state invariants invalid: %v", err)
 	}
 }

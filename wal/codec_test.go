@@ -1,7 +1,7 @@
 package wal
 
 import (
-	"crypto/sha256"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -10,179 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/cloakscn/crypto-exchange/domain"
 )
-
-func eventMeta(seq uint64) domain.EventMeta {
-	return domain.EventMeta{
-		EventSeq:  seq,
-		Timestamp: 1700000000000 + int64(seq),
-		Market:    "ETH",
-	}
-}
-
-func simpleBatch(seq uint64) domain.EventBatch {
-	return domain.EventBatch{
-		WALSequence:     seq,
-		CommandSequence: seq,
-		CommandType:     domain.CommandTypePlaceLimit,
-		RequestID:       "req-simple",
-		Events: []domain.DomainEvent{
-			&domain.OrderAccepted{
-				EventMeta:     eventMeta(seq),
-				OrderID:       seq,
-				ClientOrderID: "client-simple",
-				RequestID:     "req-simple",
-				Side:          domain.SideBid,
-				OrderType:     domain.OrderTypeLimit,
-				Price:         domain.PriceTicks(10000),
-				OriginalSize:  domain.QtyUnits(100),
-				OrderVersion:  1,
-			},
-		},
-		CreatedAt: 1700000000123,
-	}
-}
-
-func fullBatch(walSeq uint64) domain.EventBatch {
-	hash := sha256.Sum256([]byte("full-idempotency-request"))
-	expires := int64(1800000000456)
-	const (
-		bigPrice domain.PriceTicks = 9007199254740993 // 2^53 + 1
-		bigQty   domain.QtyUnits   = 9007199254740995 // 2^53 + 3
-	)
-	events := []domain.DomainEvent{
-		&domain.OrderAccepted{
-			EventMeta:     eventMeta(101),
-			OrderID:       9007199254740997,
-			ClientOrderID: "cid-accept",
-			RequestID:     "req-accept",
-			Side:          domain.SideBid,
-			OrderType:     domain.OrderTypeLimit,
-			Price:         bigPrice,
-			OriginalSize:  bigQty,
-			OrderVersion:  1,
-		},
-		&domain.OrderOpened{
-			EventMeta:     eventMeta(102),
-			OrderID:       9007199254740997,
-			ClientOrderID: "cid-open",
-			Side:          domain.SideBid,
-			Price:         bigPrice + 1,
-			RemainingSize: bigQty + 2,
-			OrderVersion:  2,
-			PlacementSeq:  9007199254741001,
-		},
-		&domain.TradeExecuted{
-			EventMeta:            eventMeta(103),
-			TradeID:              9007199254741003,
-			TakerOrderID:         9007199254740997,
-			MakerOrderID:         9007199254740999,
-			Price:                bigPrice + 3,
-			Quantity:             bigQty + 4,
-			TakerSide:            domain.SideBid,
-			MakerSide:            domain.SideAsk,
-			ExpectedTakerVersion: 5,
-			ExpectedMakerVersion: 6,
-			CommandSequence:      77,
-			RequestID:            "req-trade",
-			TakerClientOrderID:   "cid-taker",
-			MakerClientOrderID:   "cid-maker",
-		},
-		&domain.OrderPartiallyFilled{
-			EventMeta:            eventMeta(104),
-			OrderID:              9007199254740999,
-			ClientOrderID:        "cid-partial",
-			TradeID:              9007199254741003,
-			FillSize:             bigQty + 5,
-			CumulativeFilledSize: bigQty + 6,
-			RemainingSize:        bigQty + 7,
-			OrderVersion:         7,
-			ExecutedPrice:        bigPrice + 8,
-		},
-		&domain.OrderFilled{
-			EventMeta:            eventMeta(105),
-			OrderID:              9007199254740997,
-			ClientOrderID:        "cid-filled",
-			TradeID:              9007199254741003,
-			FillSize:             bigQty + 9,
-			CumulativeFilledSize: bigQty + 10,
-			RemainingSize:        0,
-			OrderVersion:         8,
-			ExecutedPrice:        bigPrice + 11,
-		},
-		&domain.OrderCanceled{
-			EventMeta:            eventMeta(106),
-			OrderID:              9007199254741013,
-			ClientOrderID:        "cid-canceled",
-			RequestID:            "req-cancel",
-			CanceledSize:         bigQty + 12,
-			CumulativeFilledSize: bigQty + 13,
-			RemainingSize:        0,
-			OrderVersion:         9,
-			Reason:               "user canceled",
-		},
-		&domain.OrderRejected{
-			EventMeta:     eventMeta(107),
-			OrderID:       9007199254741015,
-			ClientOrderID: "cid-rejected",
-			RequestID:     "req-rejected",
-			Side:          domain.SideAsk,
-			OrderType:     domain.OrderTypeMarket,
-			Price:         0,
-			OriginalSize:  bigQty + 14,
-			Reason:        domain.ReasonInsufficientLiquidity,
-			OrderVersion:  1,
-		},
-	}
-	return domain.EventBatch{
-		WALSequence:     walSeq,
-		CommandSequence: walSeq + 100,
-		CommandType:     domain.CommandTypePlaceMarket,
-		RequestID:       "req-full",
-		IdempotencyKey:  "idem-key-full",
-		Events:          events,
-		CreatedAt:       1700000001234,
-		IdempotencyResult: &domain.IdempotencyResult{
-			ClientID:        "client-full",
-			Key:             "idem-key-full",
-			Scope:           domain.ScopePlaceMarket,
-			RequestHash:     hash,
-			ExecutionStatus: domain.IdempotencySucceeded,
-			OrderID:         9007199254741017,
-			OriginalResponseSummary: domain.ResponseSummary{
-				HTTPStatus: 200,
-				Outcome:    "MARKET_MATCHED",
-				Message:    "market order matched",
-			},
-			MatchesSummary: []domain.MatchSummary{
-				{MakerOrderID: 9007199254740999, Price: bigPrice + 20, Size: bigQty + 21},
-				{MakerOrderID: 42, Price: 12345, Size: 67890},
-			},
-			WALSequence:        walSeq,
-			EventSequenceStart: 101,
-			EventSequenceEnd:   107,
-			CommandSequence:    walSeq + 100,
-			CreatedAt:          1700000001234,
-			ExpiresAt:          &expires,
-			RetentionPolicy:    "permanent",
-		},
-	}
-}
-
-func rawRecordBytes(t *testing.T, frameSeq uint64, batch domain.EventBatch) []byte {
-	t.Helper()
-	payload, err := encodePayload(batch)
-	if err != nil {
-		t.Fatalf("encodePayload: %v", err)
-	}
-	rec, err := buildRecord(frameSeq, 1700000000000, payload)
-	if err != nil {
-		t.Fatalf("buildRecord: %v", err)
-	}
-	return rec
-}
 
 func TestFrameLayoutAndCRC(t *testing.T) {
 	payload := []byte(`{"sample":"payload"}`)
@@ -233,86 +61,6 @@ func TestFrameLayoutAndCRC(t *testing.T) {
 		header.PayloadLength != uint32(len(payload)) ||
 		header.CRC32 != binary.BigEndian.Uint32(rec[28:32]) {
 		t.Fatalf("unexpected decoded header: %+v", header)
-	}
-}
-
-func TestPayloadRoundTripFullBatch(t *testing.T) {
-	want := fullBatch(7)
-	payload, err := encodePayload(want)
-	if err != nil {
-		t.Fatalf("encodePayload: %v", err)
-	}
-	text := string(payload)
-	if !strings.Contains(text, "9007199254740993") || !strings.Contains(text, "9007199254740995") {
-		t.Fatalf("payload does not contain exact fixed-point integer strings: %s", text)
-	}
-	got, err := decodePayload(payload)
-	if err != nil {
-		t.Fatalf("decodePayload: %v", err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("round trip mismatch:\n got=%#v\nwant=%#v", got, want)
-	}
-	if len(got.Events) != 7 {
-		t.Fatalf("event count = %d want 7", len(got.Events))
-	}
-	if got.IdempotencyResult == nil || !reflect.DeepEqual(got.IdempotencyResult, want.IdempotencyResult) {
-		t.Fatalf("idempotency result mismatch: %#v", got.IdempotencyResult)
-	}
-	if got.IdempotencyResult.ExpiresAt == nil || *got.IdempotencyResult.ExpiresAt != 1800000000456 {
-		t.Fatalf("ExpiresAt mismatch: %v", got.IdempotencyResult.ExpiresAt)
-	}
-	if got.IdempotencyResult.RequestHash != sha256.Sum256([]byte("full-idempotency-request")) {
-		t.Fatalf("RequestHash mismatch")
-	}
-}
-
-type unknownEvent struct {
-	domain.EventMeta
-}
-
-func (e *unknownEvent) EventType() domain.EventType { return domain.EventType("UnknownEvent") }
-
-func TestPayloadEncodeRejectsInvalid(t *testing.T) {
-	if _, err := encodePayload(domain.EventBatch{}); !errors.Is(err, ErrInvalidPayload) {
-		t.Fatalf("empty events error = %v, want %v", err, ErrInvalidPayload)
-	}
-	if _, err := encodePayload(domain.EventBatch{Events: []domain.DomainEvent{nil}}); !errors.Is(err, ErrInvalidPayload) {
-		t.Fatalf("nil event error = %v, want %v", err, ErrInvalidPayload)
-	}
-	if _, err := encodePayload(domain.EventBatch{Events: []domain.DomainEvent{(*domain.OrderAccepted)(nil)}}); !errors.Is(err, ErrInvalidPayload) {
-		t.Fatalf("typed nil event error = %v, want %v", err, ErrInvalidPayload)
-	}
-	if _, err := encodePayload(domain.EventBatch{Events: []domain.DomainEvent{&unknownEvent{EventMeta: eventMeta(1)}}}); !errors.Is(err, ErrInvalidPayload) {
-		t.Fatalf("unknown event error = %v, want %v", err, ErrInvalidPayload)
-	}
-	oversized := simpleBatch(1)
-	oversized.RequestID = strings.Repeat("x", MaxPayloadLength+1)
-	if _, err := encodePayload(oversized); !errors.Is(err, ErrPayloadTooLarge) {
-		t.Fatalf("oversized payload error = %v, want %v", err, ErrPayloadTooLarge)
-	}
-}
-
-func TestDecodePayloadRejectsInvalid(t *testing.T) {
-	cases := map[string][]byte{
-		"empty":              nil,
-		"null":               []byte("null"),
-		"empty_object":       []byte("{}"),
-		"empty_events":       []byte(`{"events":[]}`),
-		"malformed_json":     []byte(`{"events":[`),
-		"trailing_garbage":   []byte(`{"events":[{"type":"OrderAccepted","data":{"EventSeq":1}}]} garbage`),
-		"unknown_event_type": []byte(`{"events":[{"type":"Unknown","data":{}}]}`),
-		"missing_event_data": []byte(`{"events":[{"type":"OrderAccepted"}]}`),
-		"null_event_data":    []byte(`{"events":[{"type":"OrderAccepted","data":null}]}`),
-		"bad_field_type":     []byte(`{"events":[{"type":"OrderAccepted","data":{"EventSeq":"bad"}}]}`),
-		"float_field":        []byte(`{"events":[{"type":"OrderAccepted","data":{"EventSeq":1.5}}]}`),
-	}
-	for name, payload := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := decodePayload(payload); !errors.Is(err, ErrInvalidPayload) {
-				t.Fatalf("error = %v, want %v", err, ErrInvalidPayload)
-			}
-		})
 	}
 }
 
@@ -661,6 +409,7 @@ func TestEncodeStrictEventBatchRejectsInvalidDTO(t *testing.T) {
 		mutate func(*EventBatch)
 	}{
 		{"zero_wal_sequence", func(b *EventBatch) { b.WALSequence = 0 }},
+		{"empty_events", func(b *EventBatch) { b.Events = nil }},
 		{"invalid_command", func(b *EventBatch) { b.CommandType = "UNKNOWN" }},
 		{"empty_request_id", func(b *EventBatch) { b.RequestID = "" }},
 		{"nil_idempotency_key", func(b *EventBatch) { b.IdempotencyKey = nil }},
@@ -1312,4 +1061,769 @@ func TestEncodeStrictOrderResultMatchesSummaryMustBeArray(t *testing.T) {
 	if _, err := decodeStrictEventBatch([]byte(nullMatches)); err == nil {
 		t.Fatal("expected null matchesSummary error")
 	}
+}
+
+func strictEventPayloadWithClientOrderID(t *testing.T, eventType EventType, value string, tradeField string) EventPayload {
+	t.Helper()
+	payload, err := decodeStrictPayload(eventType, json.RawMessage(strictValidPayloadJSON(eventType)))
+	if err != nil {
+		t.Fatalf("decodeStrictPayload(%s): %v", eventType, err)
+	}
+	switch p := payload.(type) {
+	case *OrderAcceptedPayload:
+		p.ClientOrderID = value
+	case *OrderRejectedPayload:
+		p.ClientOrderID = value
+	case *OrderOpenedPayload:
+		p.ClientOrderID = value
+	case *TradeExecutedPayload:
+		if tradeField == "maker" {
+			p.MakerClientOrderID = value
+		} else {
+			p.TakerClientOrderID = value
+		}
+	case *OrderPartiallyFilledPayload:
+		p.ClientOrderID = value
+	case *OrderFilledPayload:
+		p.ClientOrderID = value
+	case *OrderCanceledPayload:
+		p.ClientOrderID = value
+	default:
+		t.Fatalf("unexpected payload type %T", payload)
+	}
+	return payload
+}
+
+func assertStrictPayloadClientOrderID(t *testing.T, eventType EventType, payload EventPayload, want, tradeField string) {
+	t.Helper()
+	switch p := payload.(type) {
+	case *OrderAcceptedPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	case *OrderRejectedPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	case *OrderOpenedPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	case *TradeExecutedPayload:
+		if tradeField == "maker" {
+			if p.MakerClientOrderID != want {
+				t.Fatalf("%s makerClientOrderId = %q want %q", eventType, p.MakerClientOrderID, want)
+			}
+		} else if p.TakerClientOrderID != want {
+			t.Fatalf("%s takerClientOrderId = %q want %q", eventType, p.TakerClientOrderID, want)
+		}
+	case *OrderPartiallyFilledPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	case *OrderFilledPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	case *OrderCanceledPayload:
+		if p.ClientOrderID != want {
+			t.Fatalf("%s clientOrderId = %q want %q", eventType, p.ClientOrderID, want)
+		}
+	default:
+		t.Fatalf("unexpected payload type %T", payload)
+	}
+}
+
+func TestStrictClientOrderIDValidation(t *testing.T) {
+	cases := []struct {
+		name       string
+		eventType  EventType
+		tradeField string
+	}{
+		{"order_accepted", EventOrderAccepted, ""},
+		{"order_rejected", EventOrderRejected, ""},
+		{"order_opened", EventOrderOpened, ""},
+		{"trade_executed_taker", EventTradeExecuted, "taker"},
+		{"trade_executed_maker", EventTradeExecuted, "maker"},
+		{"order_partially_filled", EventOrderPartiallyFilled, ""},
+		{"order_filled", EventOrderFilled, ""},
+		{"order_canceled", EventOrderCanceled, ""},
+	}
+	validValues := []string{"a", strings.Repeat("a", 64), "!~"}
+	invalidValues := []string{"", strings.Repeat("a", 65), "a b", "\x00", "\n", "\x7f", "中"}
+	const marker = "VALID-CID"
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			makeBatch := func(payload EventPayload) EventBatch {
+				batch := strictEventBatchDTO()
+				batch.Events = []Event{{
+					Type: tc.eventType,
+					Data: EventEnvelope{
+						EventSequence: 1, EventType: tc.eventType, Scope: ScopeMarket,
+						Market: "ETH", Timestamp: 100, Payload: payload,
+					},
+				}}
+				return batch
+			}
+			for _, valid := range validValues {
+				payload := strictEventPayloadWithClientOrderID(t, tc.eventType, valid, tc.tradeField)
+				encoded, err := encodeStrictEventBatch(makeBatch(payload))
+				if err != nil {
+					t.Fatalf("encode valid %q: %v", valid, err)
+				}
+				decoded, err := decodeStrictEventBatch(encoded)
+				if err != nil {
+					t.Fatalf("decode valid %q: %v", valid, err)
+				}
+				assertStrictPayloadClientOrderID(t, tc.eventType, decoded.Events[0].Data.Payload, valid, tc.tradeField)
+			}
+			markerPayload := strictEventPayloadWithClientOrderID(t, tc.eventType, marker, tc.tradeField)
+			markerEncoded, err := encodeStrictEventBatch(makeBatch(markerPayload))
+			if err != nil {
+				t.Fatalf("encode marker: %v", err)
+			}
+			for _, invalid := range invalidValues {
+				payload := strictEventPayloadWithClientOrderID(t, tc.eventType, invalid, tc.tradeField)
+				if _, err := encodeStrictEventBatch(makeBatch(payload)); !errors.Is(err, ErrInvalidPayload) {
+					t.Fatalf("encode invalid %q error = %v, want ErrInvalidPayload", invalid, err)
+				}
+				quoted, err := json.Marshal(invalid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mutated := strings.Replace(string(markerEncoded), `"`+marker+`"`, string(quoted), 1)
+				if mutated == string(markerEncoded) {
+					t.Fatalf("decode mutation did not apply for %q", invalid)
+				}
+				if _, err := decodeStrictEventBatch([]byte(mutated)); !errors.Is(err, ErrInvalidPayload) {
+					t.Fatalf("decode invalid %q error = %v, want ErrInvalidPayload", invalid, err)
+				}
+			}
+		})
+	}
+}
+
+// TestStage36FZ01StrictSchemaCodecRoundTrip verifies the FZ-01 strict
+// single-schema codec: all 19 payload types, event envelopes and a complete
+// EventBatch round-trip deterministically, >2^53 fixed-point integers and the
+// permanent idempotency result survive byte-exact encoding, and strict decode
+// rejects unknown/missing/null/duplicate/wrong-type/invalid-enum/overflow/
+// negative/decimal violations with typed errors. It prevents schema drift or
+// silent acceptance of ambiguous/legacy-shaped payloads.
+func TestStage36FZ01StrictSchemaCodecRoundTrip(t *testing.T) {
+	t.Run("all_19_payload_types_batch_and_envelope_round_trip", func(t *testing.T) {
+		eventTypes := strictAllEventTypes()
+		if len(strictPayloadJSONFields) != 19 || len(eventTypes) != 19 {
+			t.Fatalf("payload schema count = %d events = %d, want 19", len(strictPayloadJSONFields), len(eventTypes))
+		}
+		batch := strictEventBatchDTO()
+		batch.Events = make([]Event, 0, len(eventTypes))
+		for i, eventType := range eventTypes {
+			scope, market := strictScopeForEventType(eventType)
+			batch.Events = append(batch.Events, Event{
+				Type: eventType,
+				Data: EventEnvelope{
+					EventSequence: uint64(i + 1),
+					EventType:     eventType,
+					Scope:         scope,
+					Market:        market,
+					Timestamp:     int64(100 + i),
+					Payload:       mustStrictPayloadDTO(t, eventType, strictValidPayloadJSON(eventType)),
+				},
+			})
+		}
+		batch.IdempotencyResult.EventSequenceStart = 1
+		batch.IdempotencyResult.EventSequenceEnd = uint64(len(eventTypes))
+
+		encoded, err := encodeStrictEventBatch(batch)
+		if err != nil {
+			t.Fatalf("encodeStrictEventBatch: %v", err)
+		}
+		decoded, err := decodeStrictEventBatch(encoded)
+		if err != nil {
+			t.Fatalf("decodeStrictEventBatch: %v", err)
+		}
+		reencoded, err := encodeStrictEventBatch(decoded)
+		if err != nil {
+			t.Fatalf("re-encodeStrictEventBatch: %v", err)
+		}
+		if !bytes.Equal(encoded, reencoded) {
+			t.Fatal("strict batch encoding is not deterministic after round trip")
+		}
+		if len(decoded.Events) != len(eventTypes) {
+			t.Fatalf("decoded events = %d, want %d", len(decoded.Events), len(eventTypes))
+		}
+		for i, eventType := range eventTypes {
+			event := decoded.Events[i]
+			if event.Type != eventType || event.Data.EventType != eventType {
+				t.Fatalf("event %d type = %s/%s, want %s", i, event.Type, event.Data.EventType, eventType)
+			}
+			scope, market := strictScopeForEventType(eventType)
+			if event.Data.Scope != scope || event.Data.Market != market {
+				t.Fatalf("event %s scope/market = %s/%q, want %s/%q", eventType, event.Data.Scope, event.Data.Market, scope, market)
+			}
+			if event.Data.EventSequence != uint64(i+1) || event.Data.Timestamp != int64(100+i) {
+				t.Fatalf("event %s sequence/timestamp = %d/%d", eventType, event.Data.EventSequence, event.Data.Timestamp)
+			}
+			gotType, ok := strictPayloadEventType(event.Data.Payload)
+			if !ok || gotType != eventType {
+				t.Fatalf("event %s decoded payload type = %q/%t", eventType, gotType, ok)
+			}
+			allowed := strictPayloadJSONFields[eventType]
+			wantFields, err := decodeStrictObject([]byte(strictValidPayloadJSON(eventType)), allowed...)
+			if err != nil {
+				t.Fatalf("event %s want payload: %v", eventType, err)
+			}
+			gotJSON, err := json.Marshal(event.Data.Payload)
+			if err != nil {
+				t.Fatalf("event %s marshal payload: %v", eventType, err)
+			}
+			gotFields, err := decodeStrictObject(gotJSON, allowed...)
+			if err != nil {
+				t.Fatalf("event %s got payload: %v", eventType, err)
+			}
+			if !reflect.DeepEqual(wantFields, gotFields) {
+				t.Fatalf("event %s payload changed: want %v got %v", eventType, wantFields, gotFields)
+			}
+		}
+	})
+
+	t.Run("preserves_large_fixed_point_integers", func(t *testing.T) {
+		batch := strictEventBatchDTO()
+		orderID := uint64(9007199254740997)
+		batch.Events[0].Data.Payload = &OrderAcceptedPayload{
+			OrderID:       orderID,
+			ClientOrderID: "client-large",
+			RequestID:     "req-1",
+			AccountID:     1,
+			ReservationID: 9007199254740999,
+			Side:          SideBid,
+			OrderType:     OrderLimit,
+			Price:         9007199254740993,
+			OriginalSize:  9007199254740995,
+			OrderVersion:  1,
+		}
+		batch.IdempotencyResult.OrderID = &orderID
+		matches := []MatchSummary{{MakerOrderID: 9007199254741001, Price: 9007199254740993, Size: 9007199254740995}}
+		batch.IdempotencyResult.MatchesSummary = &matches
+
+		encoded, err := encodeStrictEventBatch(batch)
+		if err != nil {
+			t.Fatalf("encodeStrictEventBatch: %v", err)
+		}
+		if !bytes.Contains(encoded, []byte("9007199254740993")) || !bytes.Contains(encoded, []byte("9007199254740995")) {
+			t.Fatalf("encoded payload lost exact integers: %s", encoded)
+		}
+		decoded, err := decodeStrictEventBatch(encoded)
+		if err != nil {
+			t.Fatalf("decodeStrictEventBatch: %v", err)
+		}
+		accepted, ok := decoded.Events[0].Data.Payload.(*OrderAcceptedPayload)
+		if !ok {
+			t.Fatalf("payload type = %T", decoded.Events[0].Data.Payload)
+		}
+		if accepted.Price != 9007199254740993 || accepted.OriginalSize != 9007199254740995 ||
+			accepted.OrderID != 9007199254740997 || accepted.ReservationID != 9007199254740999 {
+			t.Fatalf("fixed-point values changed: %+v", accepted)
+		}
+		if decoded.IdempotencyResult == nil || decoded.IdempotencyResult.OrderID == nil ||
+			*decoded.IdempotencyResult.OrderID != 9007199254740997 {
+			t.Fatalf("idempotency OrderID lost: %+v", decoded.IdempotencyResult)
+		}
+		if decoded.IdempotencyResult.MatchesSummary == nil || len(*decoded.IdempotencyResult.MatchesSummary) != 1 ||
+			(*decoded.IdempotencyResult.MatchesSummary)[0].Price != 9007199254740993 {
+			t.Fatalf("MatchesSummary lost precision: %+v", decoded.IdempotencyResult.MatchesSummary)
+		}
+		if decoded.IdempotencyResult.ExpiresAt != nil || decoded.IdempotencyResult.RetentionPolicy != RetentionPolicyPermanent {
+			t.Fatalf("idempotency retention changed: %+v", decoded.IdempotencyResult)
+		}
+	})
+
+	t.Run("rejects_strict_schema_violations", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			input string
+			want  error
+		}{
+			{"unknown_field", strings.Replace(strictBatchJSON(), `{"walSequence":1`, `{"unknown":1,"walSequence":1`, 1), ErrUnknownJSONField},
+			{"missing_field", strings.Replace(strictBatchJSON(), `"requestId":"req-1",`, "", 1), ErrInvalidPayload},
+			{"null_integer", strings.Replace(strictBatchJSON(), `"walSequence":1,`, `"walSequence":null,`, 1), ErrInvalidJSONInteger},
+			{"duplicate_field", strings.Replace(strictBatchJSON(), `"walSequence":1,`, `"walSequence":1,"walSequence":1,`, 1), ErrDuplicateJSONField},
+			{"wrong_type", strings.Replace(strictBatchJSON(), `"commandType":"PLACE_LIMIT"`, `"commandType":7`, 1), ErrInvalidPayload},
+			{"invalid_enum", strings.Replace(strictBatchJSON(), `"commandType":"PLACE_LIMIT"`, `"commandType":"UNKNOWN"`, 1), ErrInvalidPayload},
+			{"empty_events", `{"walSequence":1,"commandSequence":2,"commandType":"PLACE_LIMIT","requestId":"req-1","idempotencyKey":"key-1","events":[],"createdAt":100,"idempotencyResult":null,"accountVersionChanges":[]}`, ErrInvalidPayload},
+			{"malformed_json", `{"walSequence":1`, ErrInvalidPayload},
+			{"uint64_overflow", strings.Replace(strictBatchJSON(), `"walSequence":1,`, `"walSequence":18446744073709551616,`, 1), ErrInvalidJSONInteger},
+			{"decimal_integer", strings.Replace(strictBatchJSON(), `"walSequence":1,`, `"walSequence":1.0,`, 1), ErrInvalidJSONInteger},
+			{"negative_created_at", strings.Replace(strictBatchJSON(), `"createdAt":100,`, `"createdAt":-1,`, 1), ErrInvalidPayload},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.input == strictBatchJSON() {
+					t.Fatal("fixture mutation did not apply")
+				}
+				if _, err := decodeStrictEventBatch([]byte(tc.input)); !errors.Is(err, tc.want) {
+					t.Fatalf("error = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	})
+}
+
+// TestStage36FZ01IdentifierLimitsRejected verifies identifier bounds and
+// visible-ASCII (0x21..0x7E) validation on both strict encode and strict
+// decode paths: clientId 1..64, requestId/idempotencyKey/key 1..128,
+// clientOrderId 1..64, boundary '!'/'~' accepted, and empty/over-limit/
+// whitespace/control/DEL/non-ASCII rejected with ErrInvalidPayload. It prevents
+// accepting ambiguous identifiers or bypassing limits on one codec direction.
+func TestStage36FZ01IdentifierLimitsRejected(t *testing.T) {
+	type identifierField struct {
+		name           string
+		jsonName       string
+		maxLen         int
+		decodeTarget   string
+		pairedTarget   string
+		pairedJSONName string
+		mutate         func(*EventBatch, string)
+		read           func(*EventBatch) string
+	}
+	fields := []identifierField{
+		{
+			name:         "client_id",
+			jsonName:     "clientId",
+			maxLen:       64,
+			decodeTarget: `"clientId":"client-1"`,
+			mutate:       func(b *EventBatch, v string) { b.IdempotencyResult.ClientID = v },
+			read:         func(b *EventBatch) string { return b.IdempotencyResult.ClientID },
+		},
+		{
+			name:         "request_id",
+			jsonName:     "requestId",
+			maxLen:       128,
+			decodeTarget: `"requestId":"req-1"`,
+			mutate:       func(b *EventBatch, v string) { b.RequestID = v },
+			read:         func(b *EventBatch) string { return b.RequestID },
+		},
+		{
+			name:           "idempotency_key",
+			jsonName:       "idempotencyKey",
+			maxLen:         128,
+			decodeTarget:   `"idempotencyKey":"key-1"`,
+			pairedTarget:   `"key":"key-1"`,
+			pairedJSONName: "key",
+			mutate: func(b *EventBatch, v string) {
+				b.IdempotencyKey = &v
+				b.IdempotencyResult.Key = v
+			},
+			read: func(b *EventBatch) string {
+				if b.IdempotencyKey == nil {
+					return ""
+				}
+				return *b.IdempotencyKey
+			},
+		},
+		{
+			name:           "key",
+			jsonName:       "key",
+			maxLen:         128,
+			decodeTarget:   `"key":"key-1"`,
+			pairedTarget:   `"idempotencyKey":"key-1"`,
+			pairedJSONName: "idempotencyKey",
+			mutate: func(b *EventBatch, v string) {
+				b.IdempotencyKey = &v
+				b.IdempotencyResult.Key = v
+			},
+			read: func(b *EventBatch) string { return b.IdempotencyResult.Key },
+		},
+		{
+			name:         "client_order_id",
+			jsonName:     "clientOrderId",
+			maxLen:       64,
+			decodeTarget: `"clientOrderId":"client-1"`,
+			mutate: func(b *EventBatch, v string) {
+				b.Events[0].Data.Payload.(*OrderAcceptedPayload).ClientOrderID = v
+			},
+			read: func(b *EventBatch) string {
+				return b.Events[0].Data.Payload.(*OrderAcceptedPayload).ClientOrderID
+			},
+		},
+	}
+
+	t.Run("accepts_visible_ascii_boundaries", func(t *testing.T) {
+		for _, field := range fields {
+			validValues := []string{"!", "~", "!~", strings.Repeat("a", field.maxLen)}
+			for i, value := range validValues {
+				batch := strictEventBatchDTO()
+				field.mutate(&batch, value)
+				encoded, err := encodeStrictEventBatch(batch)
+				if err != nil {
+					t.Fatalf("%s valid[%d] len=%d encode: %v", field.name, i, len(value), err)
+				}
+				decoded, err := decodeStrictEventBatch(encoded)
+				if err != nil {
+					t.Fatalf("%s valid[%d] len=%d decode: %v", field.name, i, len(value), err)
+				}
+				if got := field.read(&decoded); got != value {
+					t.Fatalf("%s round-trip = %q want %q", field.name, got, value)
+				}
+				quoted, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mutated := strings.Replace(strictBatchJSON(), field.decodeTarget, `"`+field.jsonName+`":`+string(quoted), 1)
+				if field.pairedTarget != "" {
+					mutated = strings.Replace(mutated, field.pairedTarget, `"`+field.pairedJSONName+`":`+string(quoted), 1)
+				}
+				if mutated == strictBatchJSON() {
+					t.Fatalf("%s decode mutation did not apply", field.name)
+				}
+				decodedFromJSON, err := decodeStrictEventBatch([]byte(mutated))
+				if err != nil {
+					t.Fatalf("%s valid[%d] decode from JSON: %v", field.name, i, err)
+				}
+				if got := field.read(&decodedFromJSON); got != value {
+					t.Fatalf("%s decode from JSON = %q want %q", field.name, got, value)
+				}
+			}
+		}
+	})
+
+	t.Run("rejects_invalid_lengths_and_characters", func(t *testing.T) {
+		for _, field := range fields {
+			invalidValues := []struct {
+				name  string
+				value string
+			}{
+				{"empty", ""},
+				{"over_max", strings.Repeat("a", field.maxLen+1)},
+				{"space", "a b"},
+				{"newline", "a\nb"},
+				{"del_0x7f", "a\x7fb"},
+				{"non_ascii", "中"},
+			}
+			for _, tc := range invalidValues {
+				t.Run(field.name+"/"+tc.name, func(t *testing.T) {
+					batch := strictEventBatchDTO()
+					field.mutate(&batch, tc.value)
+					if _, err := encodeStrictEventBatch(batch); !errors.Is(err, ErrInvalidPayload) {
+						t.Fatalf("encode error = %v, want %v", err, ErrInvalidPayload)
+					}
+					quoted, err := json.Marshal(tc.value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					mutated := strings.Replace(strictBatchJSON(), field.decodeTarget, `"`+field.jsonName+`":`+string(quoted), 1)
+					if mutated == strictBatchJSON() {
+						t.Fatal("decode mutation did not apply")
+					}
+					if _, err := decodeStrictEventBatch([]byte(mutated)); !errors.Is(err, ErrInvalidPayload) {
+						t.Fatalf("decode error = %v, want %v", err, ErrInvalidPayload)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("valid_client_order_id_helper", func(t *testing.T) {
+		for _, value := range []string{"!", "~", "a", strings.Repeat("a", MaxClientOrderIDLength)} {
+			if !ValidClientOrderID(value) {
+				t.Errorf("ValidClientOrderID(%q) = false, want true", value)
+			}
+		}
+		for _, value := range []string{"", strings.Repeat("a", MaxClientOrderIDLength+1), "a b", "a\x7fb", "中"} {
+			if ValidClientOrderID(value) {
+				t.Errorf("ValidClientOrderID(%q) = true, want false", value)
+			}
+		}
+	})
+}
+
+// TestStage36FZ08ZeroValuePreservation verifies FZ-08 strict codec separates
+// absent, null and explicit zero values: zero settlement/reservation fields
+// round-trip as explicit JSON 0 (not omitted), while missing, null, negative
+// or illegally non-zero values are rejected. It guards against zero-value
+// omission ambiguity in WAL encoding and decoding.
+func TestStage36FZ08ZeroValuePreservation(t *testing.T) {
+	t.Run("trade_settled_explicit_zero_round_trip", func(t *testing.T) {
+		raw := strictValidPayloadJSON(EventTradeSettled)
+		payload, err := decodeStrictPayload(EventTradeSettled, json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("decodeStrictPayload: %v", err)
+		}
+		settled, ok := payload.(*TradeSettledPayload)
+		if !ok {
+			t.Fatalf("payload type = %T", payload)
+		}
+		if settled.BuyerReleasedQuote != 0 || settled.SellerBaseReleased != 0 {
+			t.Fatalf("zero values not decoded: %+v", settled)
+		}
+		encoded, err := encodeStrictPayload(EventTradeSettled, settled)
+		if err != nil {
+			t.Fatalf("encodeStrictPayload: %v", err)
+		}
+		fields, err := decodeStrictObject(encoded, strictPayloadJSONFields[EventTradeSettled]...)
+		if err != nil {
+			t.Fatalf("decodeStrictObject: %v", err)
+		}
+		for _, name := range []string{"buyerReleasedQuote", "sellerBaseReleased"} {
+			value, ok := fields[name]
+			if !ok {
+				t.Fatalf("explicit zero field %s omitted from encoded payload: %s", name, encoded)
+			}
+			if string(bytes.TrimSpace(value)) != "0" {
+				t.Fatalf("field %s = %s, want explicit 0", name, value)
+			}
+		}
+		roundTripped, err := decodeStrictPayload(EventTradeSettled, encoded)
+		if err != nil {
+			t.Fatalf("re-decode: %v", err)
+		}
+		if !reflect.DeepEqual(settled, roundTripped) {
+			t.Fatalf("round-trip changed zero fields: want %+v got %+v", settled, roundTripped)
+		}
+	})
+
+	t.Run("reservation_created_explicit_zero_round_trip", func(t *testing.T) {
+		raw := strictValidPayloadJSON(EventReservationCreated)
+		payload, err := decodeStrictPayload(EventReservationCreated, json.RawMessage(raw))
+		if err != nil {
+			t.Fatalf("decodeStrictPayload: %v", err)
+		}
+		created := payload.(*ReservationCreatedPayload)
+		if created.ConsumedAmount != 0 || created.ReleasedAmount != 0 {
+			t.Fatalf("zero values not decoded: %+v", created)
+		}
+		encoded, err := encodeStrictPayload(EventReservationCreated, created)
+		if err != nil {
+			t.Fatalf("encodeStrictPayload: %v", err)
+		}
+		fields, err := decodeStrictObject(encoded, strictPayloadJSONFields[EventReservationCreated]...)
+		if err != nil {
+			t.Fatalf("decodeStrictObject: %v", err)
+		}
+		for _, name := range []string{"consumedAmount", "releasedAmount"} {
+			value, ok := fields[name]
+			if !ok || string(bytes.TrimSpace(value)) != "0" {
+				t.Fatalf("explicit zero field %s missing or changed: %s", name, encoded)
+			}
+		}
+	})
+
+	t.Run("rejects_missing_null_negative_and_non_zero_values", func(t *testing.T) {
+		tradeRaw := strictValidPayloadJSON(EventTradeSettled)
+		createdRaw := strictValidPayloadJSON(EventReservationCreated)
+		cases := []struct {
+			name      string
+			eventType EventType
+			input     string
+		}{
+			{"buyer_released_missing", EventTradeSettled, strings.Replace(tradeRaw, `"buyerReleasedQuote":0,`, ``, 1)},
+			{"buyer_released_null", EventTradeSettled, strings.Replace(tradeRaw, `"buyerReleasedQuote":0`, `"buyerReleasedQuote":null`, 1)},
+			{"buyer_released_negative", EventTradeSettled, strings.Replace(tradeRaw, `"buyerReleasedQuote":0`, `"buyerReleasedQuote":-1`, 1)},
+			{"seller_released_missing", EventTradeSettled, strings.Replace(tradeRaw, `,"sellerBaseReleased":0`, ``, 1)},
+			{"seller_released_null", EventTradeSettled, strings.Replace(tradeRaw, `"sellerBaseReleased":0`, `"sellerBaseReleased":null`, 1)},
+			{"seller_released_non_zero", EventTradeSettled, strings.Replace(tradeRaw, `"sellerBaseReleased":0`, `"sellerBaseReleased":1`, 1)},
+			{"consumed_missing", EventReservationCreated, strings.Replace(createdRaw, `"consumedAmount":0,`, ``, 1)},
+			{"consumed_null", EventReservationCreated, strings.Replace(createdRaw, `"consumedAmount":0`, `"consumedAmount":null`, 1)},
+			{"released_missing", EventReservationCreated, strings.Replace(createdRaw, `,"releasedAmount":0`, ``, 1)},
+			{"released_null", EventReservationCreated, strings.Replace(createdRaw, `"releasedAmount":0`, `"releasedAmount":null`, 1)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.input == strictValidPayloadJSON(tc.eventType) {
+					t.Fatal("fixture mutation did not apply")
+				}
+				if err := validateStrictPayload(tc.eventType, json.RawMessage(tc.input)); err == nil {
+					t.Fatal("expected strict payload rejection")
+				}
+				if _, err := decodeStrictPayload(tc.eventType, json.RawMessage(tc.input)); err == nil {
+					t.Fatal("expected strict payload decode rejection")
+				}
+			})
+		}
+		// A positive buyer price-improvement release remains valid.
+		positive := strings.Replace(tradeRaw, `"buyerReleasedQuote":0`, `"buyerReleasedQuote":5`, 1)
+		if err := validateStrictPayload(EventTradeSettled, json.RawMessage(positive)); err != nil {
+			t.Fatalf("positive buyerReleasedQuote rejected: %v", err)
+		}
+	})
+
+	t.Run("batch_round_trip_preserves_explicit_zero", func(t *testing.T) {
+		payload, err := decodeStrictPayload(EventTradeSettled, json.RawMessage(strictValidPayloadJSON(EventTradeSettled)))
+		if err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		batch := strictEventBatchDTO()
+		batch.Events = []Event{{
+			Type: EventTradeSettled,
+			Data: EventEnvelope{
+				EventSequence: 1, EventType: EventTradeSettled, Scope: ScopeMarket, Market: "BTCUSDT",
+				Timestamp: 100, Payload: payload,
+			},
+		}}
+		batch.IdempotencyResult.EventSequenceStart = 1
+		batch.IdempotencyResult.EventSequenceEnd = 1
+		encoded, err := encodeStrictEventBatch(batch)
+		if err != nil {
+			t.Fatalf("encodeStrictEventBatch: %v", err)
+		}
+		if !bytes.Contains(encoded, []byte(`"buyerReleasedQuote":0`)) ||
+			!bytes.Contains(encoded, []byte(`"sellerBaseReleased":0`)) {
+			t.Fatalf("batch encoding lost explicit zero fields: %s", encoded)
+		}
+		decoded, err := decodeStrictEventBatch(encoded)
+		if err != nil {
+			t.Fatalf("decodeStrictEventBatch: %v", err)
+		}
+		settled := decoded.Events[0].Data.Payload.(*TradeSettledPayload)
+		if settled.BuyerReleasedQuote != 0 || settled.SellerBaseReleased != 0 {
+			t.Fatalf("decoded batch zero fields changed: %+v", settled)
+		}
+	})
+}
+
+// TestStage36FZ04ResultSequenceHashMatch verifies the strict codec half of
+// FZ-04: every ResultKind round-trips only its own Union branch, WAL/Command
+// sequence and RequestHash values are preserved and mismatches rejected, and
+// unknown/mismatched scope/resultKind or injected non-applicable branch fields
+// fail strict encoding or decoding.
+func TestStage36FZ04ResultSequenceHashMatch(t *testing.T) {
+	kinds := []ResultKind{
+		ResultOrder, ResultAccountCreated, ResultAccountStatusChanged,
+		ResultAssetCreated, ResultAssetStatusChanged, ResultCreditApplied,
+		ResultFundsModePrepared, ResultFundsTradingActivated,
+	}
+	for _, kind := range kinds {
+		t.Run(string(kind), func(t *testing.T) {
+			batch := strictManagementBatchDTO()
+			command := strictCommandForResultKind(kind)
+			batch.CommandType = command
+			batch.IdempotencyResult.Scope = command
+			batch.IdempotencyResult.ResultKind = kind
+			batch.IdempotencyResult.OrderID = nil
+			batch.IdempotencyResult.MatchesSummary = nil
+			batch.IdempotencyResult.ManagementResult = nil
+			hash := [32]byte{}
+			for i := range hash {
+				hash[i] = byte(i + 1)
+			}
+			batch.IdempotencyResult.RequestHash = hash
+			if kind == ResultOrder {
+				orderID := uint64(7)
+				matches := []MatchSummary{{MakerOrderID: 3, Price: 10000, Size: 2}}
+				batch.IdempotencyResult.OrderID = &orderID
+				batch.IdempotencyResult.MatchesSummary = &matches
+			} else {
+				batch.IdempotencyResult.ManagementResult = strictManagementResultForKind(kind)
+			}
+			encoded, err := encodeStrictEventBatch(batch)
+			if err != nil {
+				t.Fatalf("encodeStrictEventBatch: %v", err)
+			}
+			decoded, err := decodeStrictEventBatch(encoded)
+			if err != nil {
+				t.Fatalf("decodeStrictEventBatch: %v", err)
+			}
+			if decoded.IdempotencyResult.ResultKind != kind ||
+				decoded.IdempotencyResult.RequestHash != hash ||
+				decoded.IdempotencyResult.WALSequence != batch.WALSequence ||
+				decoded.IdempotencyResult.CommandSequence != batch.CommandSequence {
+				t.Fatalf("result metadata changed: %+v", decoded.IdempotencyResult)
+			}
+			if kind == ResultOrder {
+				if decoded.IdempotencyResult.OrderID == nil || *decoded.IdempotencyResult.OrderID != 7 ||
+					decoded.IdempotencyResult.MatchesSummary == nil ||
+					decoded.IdempotencyResult.ManagementResult != nil {
+					t.Fatalf("ORDER union changed: %+v", decoded.IdempotencyResult)
+				}
+			} else if decoded.IdempotencyResult.ManagementResult == nil ||
+				decoded.IdempotencyResult.OrderID != nil || decoded.IdempotencyResult.MatchesSummary != nil {
+				t.Fatalf("management union changed: %+v", decoded.IdempotencyResult)
+			}
+		})
+	}
+
+	t.Run("encode_rejects_sequence_and_branch_mismatch", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*EventBatch)
+		}{
+			{"wal_sequence_mismatch", func(b *EventBatch) { b.IdempotencyResult.WALSequence++ }},
+			{"command_sequence_mismatch", func(b *EventBatch) { b.IdempotencyResult.CommandSequence++ }},
+			{"scope_mismatch", func(b *EventBatch) { b.IdempotencyResult.Scope = CommandCancel }},
+			{"result_kind_mismatch", func(b *EventBatch) { b.IdempotencyResult.ResultKind = ResultAccountCreated }},
+			{"order_id_missing", func(b *EventBatch) { b.IdempotencyResult.OrderID = nil }},
+			{"matches_missing", func(b *EventBatch) { b.IdempotencyResult.MatchesSummary = nil }},
+			{"order_management_present", func(b *EventBatch) {
+				id := uint64(5)
+				typ := AccountUser
+				b.IdempotencyResult.ManagementResult = &ManagementResult{AccountID: &id, AccountType: &typ}
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				zero := uint64(0)
+				_ = zero
+				batch := strictEventBatchDTO()
+				if batch.IdempotencyResult.OrderID != nil {
+					id := *batch.IdempotencyResult.OrderID
+					batch.IdempotencyResult.OrderID = &id
+				}
+				tc.mutate(&batch)
+				if _, err := encodeStrictEventBatch(batch); !errors.Is(err, ErrInvalidPayload) {
+					t.Fatalf("error = %v, want ErrInvalidPayload", err)
+				}
+			})
+		}
+		mgmtCases := []struct {
+			name   string
+			mutate func(*EventBatch)
+		}{
+			{"management_order_id_present", func(b *EventBatch) {
+				id := uint64(7)
+				b.IdempotencyResult.OrderID = &id
+			}},
+			{"management_matches_present", func(b *EventBatch) {
+				matches := []MatchSummary{}
+				b.IdempotencyResult.MatchesSummary = &matches
+			}},
+			{"management_extra_branch", func(b *EventBatch) {
+				scale := uint8(2)
+				b.IdempotencyResult.ManagementResult.Scale = &scale
+			}},
+		}
+		for _, tc := range mgmtCases {
+			t.Run(tc.name, func(t *testing.T) {
+				batch := strictManagementBatchDTO()
+				tc.mutate(&batch)
+				if _, err := encodeStrictEventBatch(batch); !errors.Is(err, ErrInvalidPayload) {
+					t.Fatalf("error = %v, want ErrInvalidPayload", err)
+				}
+			})
+		}
+	})
+
+	t.Run("decode_rejects_unknown_or_mismatched_json", func(t *testing.T) {
+		base := strictBatchJSON()
+		cases := []struct {
+			name  string
+			input string
+		}{
+			{"unknown_result_kind", strings.Replace(base, `"resultKind":"ORDER"`, `"resultKind":"UNKNOWN"`, 1)},
+			{"result_wal_sequence_mismatch", strings.Replace(base, `"matchesSummary":[],"walSequence":1`, `"matchesSummary":[],"walSequence":2`, 1)},
+			{"result_command_sequence_mismatch", strings.Replace(base, `"eventSequenceEnd":1,"commandSequence":2`, `"eventSequenceEnd":1,"commandSequence":3`, 1)},
+			{"result_scope_mismatch", strings.Replace(base, `"scope":"PLACE_LIMIT"`, `"scope":"CANCEL"`, 1)},
+			{"management_result_injected_for_order", strings.Replace(base, `"orderId":1,"matchesSummary":[]`, `"managementResult":{"accountId":1,"accountType":"USER"}`, 1)},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.input == base {
+					t.Fatal("fixture mutation did not apply")
+				}
+				if _, err := decodeStrictEventBatch([]byte(tc.input)); !errors.Is(err, ErrInvalidPayload) {
+					t.Fatalf("error = %v, want ErrInvalidPayload", err)
+				}
+			})
+		}
+	})
 }

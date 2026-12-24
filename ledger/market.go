@@ -11,6 +11,12 @@ import (
 
 var ErrMarket = errors.New("ledger: invalid market")
 
+// ValidAssetID reports whether value is a canonical asset identifier:
+// length 1..32 bytes using only A-Z, 0-9, '_', '-', '.'.
+// It delegates to the single internal validAssetID implementation used by
+// state, apply, and journal validation.
+func ValidAssetID(value string) bool { return validAssetID(value) }
+
 type MarketBinding struct {
 	Market       string
 	BaseAssetID  string
@@ -42,26 +48,27 @@ func (b MarketBinding) ConfigHash() [32]byte {
 	return out
 }
 
-func validateMarketBinding(binding MarketBinding, assets map[string]Asset) error {
-	if binding.Market == "" {
-		return fmt.Errorf("%w: empty market", ErrMarket)
+// buildMarketBindings validates immutable Genesis market bindings
+// structurally: at least one market, valid binding structure and unique
+// market names. It intentionally does not require Base/Quote assets to exist;
+// asset existence and ACTIVE status are runtime checks enforced by
+// validateMarketActive on order/reservation/credit apply paths, while
+// historical state remains valid against its Genesis binding.
+func buildMarketBindings(markets []MarketBinding) (map[string]MarketBinding, error) {
+	if len(markets) == 0 {
+		return nil, fmt.Errorf("%w: at least one market is required", ErrMarket)
 	}
-	if !validAssetID(binding.BaseAssetID) || !validAssetID(binding.QuoteAssetID) {
-		return fmt.Errorf("%w: market %q asset ids", ErrMarket, binding.Market)
+	out := make(map[string]MarketBinding, len(markets))
+	for _, binding := range markets {
+		if err := validateMarketBindingStructure(binding); err != nil {
+			return nil, err
+		}
+		if _, exists := out[binding.Market]; exists {
+			return nil, fmt.Errorf("%w: duplicate market %q", ErrMarket, binding.Market)
+		}
+		out[binding.Market] = binding
 	}
-	if binding.BaseAssetID == binding.QuoteAssetID {
-		return fmt.Errorf("%w: market %q base and quote assets identical", ErrMarket, binding.Market)
-	}
-	if _, ok := assets[binding.BaseAssetID]; !ok {
-		return fmt.Errorf("%w: market %q base asset %q missing", ErrMarket, binding.Market, binding.BaseAssetID)
-	}
-	if _, ok := assets[binding.QuoteAssetID]; !ok {
-		return fmt.Errorf("%w: market %q quote asset %q missing", ErrMarket, binding.Market, binding.QuoteAssetID)
-	}
-	if binding.PriceScale <= 0 || binding.QtyScale <= 0 || binding.TickSize <= 0 || binding.LotSize <= 0 {
-		return fmt.Errorf("%w: market %q precision must be positive", ErrMarket, binding.Market)
-	}
-	return nil
+	return out, nil
 }
 
 func validateMarketActive(binding MarketBinding, accounts map[uint64]Account, assets map[string]Asset, accountID uint64) error {
@@ -99,23 +106,5 @@ func validatePriceQty(binding MarketBinding, price, qty int64) error {
 	if qty <= 0 || qty%binding.LotSize != 0 {
 		return fmt.Errorf("%w: quantity %d lot %d", ErrInvalidJournal, qty, binding.LotSize)
 	}
-	return nil
-}
-
-func (s *StateStore) AddMarket(binding MarketBinding) error {
-	if s == nil {
-		return ErrNilState
-	}
-	if err := validateMarketBinding(binding, s.Assets); err != nil {
-		return err
-	}
-	if s.Orderbooks == nil {
-		s.Orderbooks = make(map[string]*Orderbook)
-	}
-	if _, exists := s.Markets[binding.Market]; exists {
-		return fmt.Errorf("%w: market %q already exists", ErrMarket, binding.Market)
-	}
-	s.Markets[binding.Market] = binding
-	s.Orderbooks[binding.Market] = &Orderbook{Market: binding.Market, Bids: []PriceLevel{}, Asks: []PriceLevel{}}
 	return nil
 }

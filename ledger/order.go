@@ -10,6 +10,10 @@ import (
 
 var ErrInvalidOrder = errors.New("ledger: invalid order")
 
+// ErrLegacyReservationCarrier identifies the removed Stage 3.4 two-event
+// (JournalPosted + Reservation*) order carrier. It wraps ErrInvalidBatch.
+var ErrLegacyReservationCarrier = fmt.Errorf("%w: legacy two-event reservation carrier is not supported", ErrInvalidBatch)
+
 type OrderStatus string
 
 const (
@@ -52,7 +56,8 @@ func validOrderStatus(value OrderStatus) bool {
 
 func validateOrderRecord(order Order, state *StateStore) error {
 	if order.OrderID == 0 || order.Market == "" || order.AccountID == 0 || order.Version == 0 ||
-		order.OriginalSize <= 0 || !validOrderStatus(order.Status) {
+		order.OriginalSize <= 0 || !validOrderStatus(order.Status) ||
+		!wal.ValidClientOrderID(order.ClientOrderID) {
 		return fmt.Errorf("%w: order %d fields invalid", ErrInvalidOrder, order.OrderID)
 	}
 	if order.Side != wal.SideBid && order.Side != wal.SideAsk {
@@ -147,7 +152,7 @@ func validateTradingInvariants(state *StateStore) error {
 		if binding.Market != market {
 			return fmt.Errorf("%w: market map key %q != %q", ErrInvalidState, market, binding.Market)
 		}
-		if err := validateMarketBinding(binding, state.Assets); err != nil {
+		if err := validateMarketBindingStructure(binding); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidState, err)
 		}
 	}
@@ -216,24 +221,6 @@ type fillKey struct {
 	OrderID uint64
 }
 
-func isLegacyReservationBatch(batch wal.EventBatch) bool {
-	if len(batch.Events) != 2 {
-		return false
-	}
-	var journal, reservation bool
-	for _, event := range batch.Events {
-		switch event.Type {
-		case wal.EventJournalPosted:
-			journal = true
-		case wal.EventReservationCreated, wal.EventReservationConsumed, wal.EventReservationReleased:
-			reservation = true
-		default:
-			return false
-		}
-	}
-	return journal && reservation
-}
-
 func applyFundedOrderBatch(current *StateStore, batch wal.EventBatch) (*StateStore, error) {
 	if !current.Control.FundsTradingEnabled {
 		return nil, fmt.Errorf("%w: funds trading disabled", ErrInvalidTransition)
@@ -274,41 +261,10 @@ func applyFundedOrderBatch(current *StateStore, batch wal.EventBatch) (*StateSto
 		if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, ctx.affected); err != nil {
 			return nil, err
 		}
-		if err := working.validateInvariants(); err != nil {
-			return nil, err
-		}
 		return working, nil
 	}
-	allowed := map[wal.EventType]bool{
-		wal.EventOrderAccepted: true, wal.EventOrderOpened: true, wal.EventTradeExecuted: true,
-		wal.EventOrderPartiallyFilled: true, wal.EventOrderFilled: true, wal.EventTradeSettled: true,
-		wal.EventReservationCreated: true, wal.EventReservationConsumed: true, wal.EventReservationReleased: true,
-		wal.EventJournalPosted: true,
-	}
-	switch batch.CommandType {
-	case wal.CommandPlaceLimit:
-		if counts[wal.EventOrderAccepted] != 1 || counts[wal.EventReservationCreated] != 1 {
-			return nil, fmt.Errorf("%w: PLACE_LIMIT requires OrderAccepted and ReservationCreated", ErrInvalidBatch)
-		}
-	case wal.CommandPlaceMarket:
-		allowed[wal.EventOrderOpened] = false
-		if counts[wal.EventOrderAccepted] != 1 || counts[wal.EventReservationCreated] != 1 {
-			return nil, fmt.Errorf("%w: PLACE_MARKET requires OrderAccepted and ReservationCreated", ErrInvalidBatch)
-		}
-	case wal.CommandCancel:
-		allowed = map[wal.EventType]bool{
-			wal.EventOrderCanceled: true, wal.EventReservationReleased: true, wal.EventJournalPosted: true,
-		}
-		if counts[wal.EventOrderCanceled] != 1 || counts[wal.EventReservationReleased] != 1 || counts[wal.EventJournalPosted] != 1 {
-			return nil, fmt.Errorf("%w: CANCEL requires OrderCanceled, ReservationReleased, and JournalPosted", ErrInvalidBatch)
-		}
-	default:
-		return nil, fmt.Errorf("%w: %q", ErrUnsupportedCommand, batch.CommandType)
-	}
-	for eventType := range counts {
-		if !allowed[eventType] {
-			return nil, fmt.Errorf("%w: event %q not allowed in %s batch", ErrInvalidBatch, eventType, batch.CommandType)
-		}
+	if err := validateOrderCommandEventSet(batch); err != nil {
+		return nil, err
 	}
 
 	working := current.Clone()
@@ -438,9 +394,6 @@ func applyFundedOrderBatch(current *StateStore, batch wal.EventBatch) (*StateSto
 	if err := applyAccountVersionChanges(working, batch.AccountVersionChanges, ctx.affected); err != nil {
 		return nil, err
 	}
-	if err := working.validateInvariants(); err != nil {
-		return nil, err
-	}
 	return working, nil
 }
 
@@ -455,7 +408,7 @@ func applyOrderAccepted(working *StateStore, ctx *fundedApplyContext, p *wal.Ord
 		return fmt.Errorf("%w: duplicate OrderAccepted", ErrInvalidOrder)
 	}
 	if p.OrderID == 0 || p.ReservationID == 0 || p.RequestID == "" || p.RequestID != ctx.batch.RequestID ||
-		p.ClientOrderID == "" || p.OrderVersion != 1 || p.OriginalSize <= 0 {
+		!wal.ValidClientOrderID(p.ClientOrderID) || p.OrderVersion != 1 || p.OriginalSize <= 0 {
 		return fmt.Errorf("%w: OrderAccepted fields invalid", ErrInvalidOrder)
 	}
 	if _, exists := working.Orders[p.OrderID]; exists {
@@ -494,7 +447,7 @@ func applyOrderAccepted(working *StateStore, ctx *fundedApplyContext, p *wal.Ord
 
 func applyOrderRejected(working *StateStore, ctx *fundedApplyContext, p *wal.OrderRejectedPayload) error {
 	if p.OrderID == 0 || p.ReservationID != 0 || p.RequestID == "" || p.RequestID != ctx.batch.RequestID ||
-		p.ClientOrderID == "" || p.OrderVersion != 1 || p.OriginalSize <= 0 ||
+		!wal.ValidClientOrderID(p.ClientOrderID) || p.OrderVersion != 1 || p.OriginalSize <= 0 ||
 		p.Reason != wal.OrderRejectedInsufficientLiquidity || p.OrderType != wal.OrderMarket || p.Price != 0 {
 		return fmt.Errorf("%w: OrderRejected fields invalid", ErrInvalidOrder)
 	}
@@ -530,7 +483,8 @@ func applyOrderOpened(working *StateStore, ctx *fundedApplyContext, p *wal.Order
 	}
 	if order.PlacementSeq != 0 || p.RemainingSize <= 0 || p.RemainingSize != order.RemainingSize ||
 		p.Side != order.Side || p.Price != order.Price || p.AccountID != order.AccountID ||
-		p.ReservationID != order.ReservationID || p.ClientOrderID != order.ClientOrderID {
+		p.ReservationID != order.ReservationID || !wal.ValidClientOrderID(p.ClientOrderID) ||
+		p.ClientOrderID != order.ClientOrderID {
 		return fmt.Errorf("%w: OrderOpened fields mismatch", ErrInvalidOrder)
 	}
 	if order.Version == math.MaxUint64 || p.OrderVersion != order.Version+1 ||
@@ -553,7 +507,8 @@ func applyOrderOpened(working *StateStore, ctx *fundedApplyContext, p *wal.Order
 func applyTradeExecuted(working *StateStore, ctx *fundedApplyContext, p *wal.TradeExecutedPayload, seq uint64) error {
 	if p.TradeID == 0 || p.TakerOrderID == 0 || p.MakerOrderID == 0 || p.TakerOrderID == p.MakerOrderID ||
 		p.Price <= 0 || p.Quantity <= 0 || p.RequestID == "" || p.RequestID != ctx.batch.RequestID ||
-		p.CommandSequence != ctx.batch.CommandSequence || p.TakerSide == p.MakerSide {
+		p.CommandSequence != ctx.batch.CommandSequence || p.TakerSide == p.MakerSide ||
+		!wal.ValidClientOrderID(p.TakerClientOrderID) || !wal.ValidClientOrderID(p.MakerClientOrderID) {
 		return fmt.Errorf("%w: TradeExecuted fields invalid", ErrInvalidOrder)
 	}
 	if _, exists := working.Trades[p.TradeID]; exists {
@@ -623,6 +578,9 @@ func applyTradeExecuted(working *StateStore, ctx *fundedApplyContext, p *wal.Tra
 
 func applyOrderFill(working *StateStore, ctx *fundedApplyContext, orderID uint64, clientOrderID string, accountID, reservationID, tradeID uint64,
 	fillSize, cumulative, remaining int64, version uint64, executedPrice int64, filled bool, seq uint64) error {
+	if !wal.ValidClientOrderID(clientOrderID) {
+		return fmt.Errorf("%w: fill clientOrderId invalid", ErrInvalidOrder)
+	}
 	order, ok := working.Orders[orderID]
 	if !ok {
 		return fmt.Errorf("%w: fill order %d missing", ErrInvalidOrder, orderID)
@@ -723,7 +681,7 @@ func applyTradeSettled(working *StateStore, ctx *fundedApplyContext, p *wal.Trad
 
 func applyOrderCanceled(working *StateStore, ctx *fundedApplyContext, p *wal.OrderCanceledPayload, seq uint64) error {
 	if ctx.canceledID != 0 || p.OrderID == 0 || p.RequestID == "" || p.RequestID != ctx.batch.RequestID ||
-		p.ClientOrderID == "" || p.ReservationID == 0 || p.CanceledSize <= 0 || p.CumulativeFilledSize < 0 ||
+		!wal.ValidClientOrderID(p.ClientOrderID) || p.ReservationID == 0 || p.CanceledSize <= 0 || p.CumulativeFilledSize < 0 ||
 		p.RemainingSize != 0 || p.OrderVersion < 2 || p.Reason != wal.OrderCanceledByClient {
 		return fmt.Errorf("%w: OrderCanceled fields invalid", ErrInvalidOrder)
 	}

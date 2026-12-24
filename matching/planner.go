@@ -1,6 +1,7 @@
 package matching
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -10,14 +11,31 @@ import (
 	"github.com/cloakscn/crypto-exchange/wal"
 )
 
+var (
+	ErrInvalidCommandMeta  = errors.New("matching: invalid command metadata")
+	ErrRequestHashMismatch = errors.New("matching: request hash mismatch")
+	ErrCursorMismatch      = errors.New("matching: cursor mismatch")
+)
+
+// CommandMeta is the single source of idempotency metadata for Engine-issued
+// order commands. The Engine constructs and owns it; Planner only validates it
+// read-only and never fills a zero RequestHash or invents identifiers.
+type CommandMeta struct {
+	ClientID       string
+	IdempotencyKey string
+	Scope          wal.CommandType
+	RequestID      string
+	RequestHash    [32]byte
+	AccountID      uint64
+}
+
 type PlaceInput struct {
+	Meta               CommandMeta
 	Market             string
-	AccountID          uint64
 	Side               wal.Side
 	Price              int64
 	Quantity           int64
 	ClientOrderID      string
-	RequestID          string
 	OrderID            uint64
 	ReservationID      uint64
 	WALSequence        uint64
@@ -29,15 +47,123 @@ type PlaceInput struct {
 }
 
 type CancelInput struct {
+	Meta               CommandMeta
 	Market             string
-	AccountID          uint64
 	OrderID            uint64
-	RequestID          string
 	WALSequence        uint64
 	CommandSequence    uint64
 	FirstEventSequence uint64
 	FirstJournalID     uint64
 	CreatedAt          int64
+}
+
+func validateCommandMetaIdentity(clientID, key, requestID string) error {
+	if !ledger.ValidVisibleASCII(clientID, ledger.MaxClientIDLength) {
+		return fmt.Errorf("%w: invalid clientId", ErrInvalidCommandMeta)
+	}
+	if !ledger.ValidVisibleASCII(key, ledger.MaxKeyLength) {
+		return fmt.Errorf("%w: invalid idempotencyKey", ErrInvalidCommandMeta)
+	}
+	if !ledger.ValidVisibleASCII(requestID, ledger.MaxRequestIDLen) {
+		return fmt.Errorf("%w: invalid requestId", ErrInvalidCommandMeta)
+	}
+	return nil
+}
+
+func validateCommandMeta(meta CommandMeta, expectedScope wal.CommandType) error {
+	if meta.Scope != expectedScope {
+		return fmt.Errorf("%w: scope %q != %q", ErrInvalidCommandMeta, meta.Scope, expectedScope)
+	}
+	if meta.AccountID == 0 {
+		return fmt.Errorf("%w: accountId must be >=1", ErrInvalidCommandMeta)
+	}
+	if err := validateCommandMetaIdentity(meta.ClientID, meta.IdempotencyKey, meta.RequestID); err != nil {
+		return err
+	}
+	if meta.RequestHash == ([32]byte{}) {
+		return fmt.Errorf("%w: requestHash must be non-zero", ErrInvalidCommandMeta)
+	}
+	return nil
+}
+
+func requestHashMeta(meta CommandMeta) ledger.RequestHashMeta {
+	return ledger.RequestHashMeta{
+		ClientID:       meta.ClientID,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestID:      meta.RequestID,
+	}
+}
+
+func verifyPlaceRequestHash(meta CommandMeta, market string, side wal.Side, price, quantity int64, clientOrderID string, orderType wal.OrderType) error {
+	var computed [32]byte
+	if orderType == wal.OrderLimit {
+		computed = ledger.PlaceLimitRequestHash(requestHashMeta(meta), market, meta.AccountID, side, price, quantity, clientOrderID)
+	} else {
+		computed = ledger.PlaceMarketRequestHash(requestHashMeta(meta), market, meta.AccountID, side, quantity, clientOrderID)
+	}
+	if meta.RequestHash != computed {
+		return fmt.Errorf("%w: place requestHash does not match command fields", ErrRequestHashMismatch)
+	}
+	return nil
+}
+
+func verifyCancelRequestHash(meta CommandMeta, market string, orderID uint64) error {
+	computed := ledger.CancelRequestHash(requestHashMeta(meta), market, meta.AccountID, orderID)
+	if meta.RequestHash != computed {
+		return fmt.Errorf("%w: cancel requestHash does not match command fields", ErrRequestHashMismatch)
+	}
+	return nil
+}
+
+func validateBaseCursorInputs(state *ledger.StateStore, walSequence, commandSequence, firstEventSequence uint64) error {
+	if err := state.Cursors.ValidateState(state); err != nil {
+		return fmt.Errorf("%w: %v", ErrCursorMismatch, err)
+	}
+	if state.Cursors.LastAppliedWALSequence == math.MaxUint64 ||
+		walSequence != state.Cursors.LastAppliedWALSequence+1 {
+		return fmt.Errorf("%w: walSequence %d does not follow cursor %d",
+			ErrCursorMismatch, walSequence, state.Cursors.LastAppliedWALSequence)
+	}
+	if state.Cursors.LastAppliedCommandSequence == math.MaxUint64 ||
+		commandSequence != state.Cursors.LastAppliedCommandSequence+1 {
+		return fmt.Errorf("%w: commandSequence %d does not follow cursor %d",
+			ErrCursorMismatch, commandSequence, state.Cursors.LastAppliedCommandSequence)
+	}
+	if state.Cursors.LastAppliedEventSequence == math.MaxUint64 ||
+		firstEventSequence != state.Cursors.LastAppliedEventSequence+1 {
+		return fmt.Errorf("%w: firstEventSequence %d does not follow cursor %d",
+			ErrCursorMismatch, firstEventSequence, state.Cursors.LastAppliedEventSequence)
+	}
+	return nil
+}
+
+func validatePlaceCursorInputs(state *ledger.StateStore, in PlaceInput) error {
+	if err := validateBaseCursorInputs(state, in.WALSequence, in.CommandSequence, in.FirstEventSequence); err != nil {
+		return err
+	}
+	if in.OrderID != state.Cursors.NextOrderID {
+		return fmt.Errorf("%w: orderId %d != nextOrderId %d", ErrCursorMismatch, in.OrderID, state.Cursors.NextOrderID)
+	}
+	if in.ReservationID != state.Cursors.NextReservationID {
+		return fmt.Errorf("%w: reservationId %d != nextReservationId %d", ErrCursorMismatch, in.ReservationID, state.Cursors.NextReservationID)
+	}
+	if in.FirstTradeID != state.Cursors.NextTradeID {
+		return fmt.Errorf("%w: firstTradeId %d != nextTradeId %d", ErrCursorMismatch, in.FirstTradeID, state.Cursors.NextTradeID)
+	}
+	if in.FirstJournalID != state.Cursors.NextJournalID {
+		return fmt.Errorf("%w: firstJournalId %d != nextJournalId %d", ErrCursorMismatch, in.FirstJournalID, state.Cursors.NextJournalID)
+	}
+	return nil
+}
+
+func validateCancelCursorInputs(state *ledger.StateStore, in CancelInput) error {
+	if err := validateBaseCursorInputs(state, in.WALSequence, in.CommandSequence, in.FirstEventSequence); err != nil {
+		return err
+	}
+	if in.FirstJournalID != state.Cursors.NextJournalID {
+		return fmt.Errorf("%w: firstJournalId %d != nextJournalId %d", ErrCursorMismatch, in.FirstJournalID, state.Cursors.NextJournalID)
+	}
+	return nil
 }
 
 func calcF(price, qty, quoteScale, priceScale, qtyScale int64) (int64, error) {
@@ -84,19 +210,16 @@ func validatePlace(state *ledger.StateStore, in PlaceInput, orderType wal.OrderT
 	if !state.Control.FundsTradingEnabled {
 		return nil, nil, fmt.Errorf("matching: funds trading disabled")
 	}
-	if in.Market == "" || in.AccountID == 0 || in.OrderID == 0 || in.ReservationID == 0 ||
-		in.ClientOrderID == "" || in.RequestID == "" || in.WALSequence == 0 ||
-		in.CommandSequence == 0 || in.FirstEventSequence == 0 || in.FirstJournalID == 0 ||
-		in.CreatedAt < 0 || in.Quantity <= 0 {
+	if in.Market == "" || !wal.ValidClientOrderID(in.ClientOrderID) || in.CreatedAt < 0 || in.Quantity <= 0 {
 		return nil, nil, fmt.Errorf("matching: invalid input")
 	}
 	binding, ok := state.Markets[in.Market]
 	if !ok {
 		return nil, nil, fmt.Errorf("matching: market %q not configured", in.Market)
 	}
-	account, ok := state.Accounts[in.AccountID]
+	account, ok := state.Accounts[in.Meta.AccountID]
 	if !ok || account.Type != wal.AccountUser || account.Status != wal.AccountActive {
-		return nil, nil, fmt.Errorf("matching: account %d must be ACTIVE USER", in.AccountID)
+		return nil, nil, fmt.Errorf("matching: account %d must be ACTIVE USER", in.Meta.AccountID)
 	}
 	for _, assetID := range []string{binding.BaseAssetID, binding.QuoteAssetID} {
 		asset, ok := state.Assets[assetID]
@@ -207,16 +330,33 @@ type plannedMatch struct {
 	sellerReservationID           uint64
 }
 
-func buildBatch(command wal.CommandType, inputReq string, walSeq, cmdSeq uint64, createdAt int64,
-	events []wal.Event, orderID uint64, matches []wal.MatchSummary, status wal.ExecutionStatus, affectedAccounts []uint64,
-	accounts map[uint64]ledger.Account) (wal.EventBatch, error) {
+type batchMeta struct {
+	command        wal.CommandType
+	requestID      string
+	clientID       string
+	idempotencyKey string
+	requestHash    [32]byte
+	walSeq         uint64
+	cmdSeq         uint64
+	createdAt      int64
+}
+
+func buildBatch(meta batchMeta, events []wal.Event, orderID uint64, matches []wal.MatchSummary,
+	status wal.ExecutionStatus, affectedAccounts []uint64, accounts map[uint64]ledger.Account) (wal.EventBatch, error) {
 	if len(events) == 0 {
 		return wal.EventBatch{}, fmt.Errorf("matching: no events")
+	}
+	if err := validateCommandMetaIdentity(meta.clientID, meta.idempotencyKey, meta.requestID); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if meta.requestHash == ([32]byte{}) {
+		return wal.EventBatch{}, fmt.Errorf("%w: requestHash must be non-zero", ErrInvalidCommandMeta)
 	}
 	start := events[0].Data.EventSequence
 	end := events[len(events)-1].Data.EventSequence
 	orderIDCopy := orderID
-	matchesCopy := append([]wal.MatchSummary(nil), matches...)
+	matchesCopy := make([]wal.MatchSummary, 0, len(matches))
+	matchesCopy = append(matchesCopy, matches...)
 	changes := make([]wal.AccountVersionChange, 0, len(affectedAccounts))
 	seen := make(map[uint64]bool)
 	sorted := append([]uint64(nil), affectedAccounts...)
@@ -234,43 +374,81 @@ func buildBatch(command wal.CommandType, inputReq string, walSeq, cmdSeq uint64,
 			AccountID: accountID, ExpectedSequence: account.Sequence, NewSequence: account.Sequence + 1,
 		})
 	}
-	key := fmt.Sprintf("plan-%d", cmdSeq)
+	key := meta.idempotencyKey
+	summary := wal.ResponseSummary{HTTPStatus: 200, Outcome: "OK", Message: ""}
+	if status == wal.ExecutionRejected {
+		summary = wal.ResponseSummary{HTTPStatus: 400, Outcome: "REJECTED", Message: string(wal.OrderRejectedInsufficientLiquidity)}
+	}
+	resultKind, _ := resultKindForCommand(meta.command)
 	return wal.EventBatch{
-		WALSequence:     walSeq,
-		CommandSequence: cmdSeq,
-		CommandType:     command,
-		RequestID:       inputReq,
+		WALSequence:     meta.walSeq,
+		CommandSequence: meta.cmdSeq,
+		CommandType:     meta.command,
+		RequestID:       meta.requestID,
 		IdempotencyKey:  &key,
 		Events:          events,
-		CreatedAt:       createdAt,
+		CreatedAt:       meta.createdAt,
 		IdempotencyResult: &wal.IdempotencyResult{
+			ClientID:                meta.clientID,
 			Key:                     key,
-			Scope:                   command,
-			RequestHash:             [32]byte{},
+			Scope:                   meta.command,
+			RequestHash:             meta.requestHash,
 			ExecutionStatus:         status,
-			OriginalResponseSummary: wal.ResponseSummary{HTTPStatus: 200, Outcome: "OK"},
+			OriginalResponseSummary: summary,
 			OrderID:                 &orderIDCopy,
 			MatchesSummary:          &matchesCopy,
-			WALSequence:             walSeq,
+			WALSequence:             meta.walSeq,
 			EventSequenceStart:      start,
 			EventSequenceEnd:        end,
-			CommandSequence:         cmdSeq,
-			CreatedAt:               createdAt,
+			CommandSequence:         meta.cmdSeq,
+			CreatedAt:               meta.createdAt,
 			RetentionPolicy:         wal.RetentionPolicyPermanent,
-			ResultKind:              wal.ResultOrder,
+			ResultKind:              resultKind,
 		},
 		AccountVersionChanges: changes,
 	}, nil
 }
 
+func resultKindForCommand(command wal.CommandType) (wal.ResultKind, bool) {
+	switch command {
+	case wal.CommandPlaceLimit, wal.CommandPlaceMarket, wal.CommandCancel:
+		return wal.ResultOrder, true
+	default:
+		return "", false
+	}
+}
+
 func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType) (wal.EventBatch, error) {
-	binding, _, err := validatePlace(state, in, orderType)
-	if err != nil {
-		return wal.EventBatch{}, err
+	if state == nil {
+		return wal.EventBatch{}, fmt.Errorf("matching: nil state")
+	}
+	if !state.Control.FundsTradingEnabled {
+		return wal.EventBatch{}, fmt.Errorf("matching: funds trading disabled")
 	}
 	command := wal.CommandPlaceLimit
 	if orderType == wal.OrderMarket {
 		command = wal.CommandPlaceMarket
+	}
+	if err := validateCommandMeta(in.Meta, command); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if !wal.ValidClientOrderID(in.ClientOrderID) {
+		return wal.EventBatch{}, fmt.Errorf("matching: invalid clientOrderId")
+	}
+	if err := verifyPlaceRequestHash(in.Meta, in.Market, in.Side, in.Price, in.Quantity, in.ClientOrderID, orderType); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if err := validatePlaceCursorInputs(state, in); err != nil {
+		return wal.EventBatch{}, err
+	}
+	binding, _, err := validatePlace(state, in, orderType)
+	if err != nil {
+		return wal.EventBatch{}, err
+	}
+	batchMeta := batchMeta{
+		command: command, requestID: in.Meta.RequestID, clientID: in.Meta.ClientID,
+		idempotencyKey: in.Meta.IdempotencyKey, requestHash: in.Meta.RequestHash,
+		walSeq: in.WALSequence, cmdSeq: in.CommandSequence, createdAt: in.CreatedAt,
 	}
 	quoteAsset := state.Assets[binding.QuoteAssetID]
 	qScale := quoteScale(quoteAsset)
@@ -337,7 +515,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		return wal.EventBatch{}, fmt.Errorf("matching: firstTradeId must be >=1")
 	}
 	var affectedAccounts []uint64
-	affectedAccounts = append(affectedAccounts, in.AccountID)
+	affectedAccounts = append(affectedAccounts, in.Meta.AccountID)
 	for _, makerID := range contraIDs {
 		if takerRemaining == 0 {
 			break
@@ -346,7 +524,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		if !ok {
 			return wal.EventBatch{}, fmt.Errorf("matching: maker %d missing", makerID)
 		}
-		if maker.AccountID == in.AccountID {
+		if maker.AccountID == in.Meta.AccountID {
 			return wal.EventBatch{}, fmt.Errorf("matching: self trade rejected")
 		}
 		lo, ok := localOrders[makerID]
@@ -416,7 +594,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		var buyerResBefore, buyerResAfterConsumed, buyerResAfter, sellerResBefore, sellerResAfter int64
 		if in.Side == wal.SideBid {
 			buyerReservationID = in.ReservationID
-			buyerAccountID = in.AccountID
+			buyerAccountID = in.Meta.AccountID
 			sellerReservationID = maker.ReservationID
 			sellerAccountID = maker.AccountID
 			sellerResBefore = localReservations[sellerReservationID]
@@ -434,7 +612,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 			buyerReservationID = maker.ReservationID
 			buyerAccountID = maker.AccountID
 			sellerReservationID = in.ReservationID
-			sellerAccountID = in.AccountID
+			sellerAccountID = in.Meta.AccountID
 			buyerResBefore = localReservations[buyerReservationID]
 			if buyerResBefore == 0 {
 				res := state.Reservations[buyerReservationID]
@@ -468,7 +646,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		lo.remaining -= matchQty
 		lo.filled += matchQty
 		lo.version++
-		if maker.AccountID != in.AccountID {
+		if maker.AccountID != in.Meta.AccountID {
 			affectedAccounts = append(affectedAccounts, maker.AccountID)
 		}
 		tradeID++
@@ -547,7 +725,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 	}
 
 	// Check available balance.
-	key := ledger.BalanceKey{AccountID: in.AccountID, AssetID: initialAsset}
+	key := ledger.BalanceKey{AccountID: in.Meta.AccountID, AssetID: initialAsset}
 	if state.Balances[key].Available < initialReserve {
 		return wal.EventBatch{}, fmt.Errorf("matching: insufficient available balance")
 	}
@@ -555,14 +733,14 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 	// Build events.
 	events := &eventBuilder{nextEventSeq: in.FirstEventSequence, market: in.Market, timestamp: in.CreatedAt}
 	if err := events.add(wal.EventOrderAccepted, &wal.OrderAcceptedPayload{
-		OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, RequestID: in.RequestID,
-		AccountID: in.AccountID, ReservationID: in.ReservationID, Side: in.Side,
+		OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, RequestID: in.Meta.RequestID,
+		AccountID: in.Meta.AccountID, ReservationID: in.ReservationID, Side: in.Side,
 		OrderType: orderType, Price: in.Price, OriginalSize: in.Quantity, OrderVersion: 1,
 	}); err != nil {
 		return wal.EventBatch{}, err
 	}
 	if err := events.add(wal.EventReservationCreated, &wal.ReservationCreatedPayload{
-		ReservationID: in.ReservationID, AccountID: in.AccountID, OrderID: in.OrderID,
+		ReservationID: in.ReservationID, AccountID: in.Meta.AccountID, OrderID: in.OrderID,
 		AssetID: initialAsset, InitialAmount: initialReserve, RemainingAmount: initialReserve,
 		ConsumedAmount: 0, ReleasedAmount: 0, Status: wal.ReservationActive, Version: 1,
 		FundingJournalID: in.FirstJournalID, SourceOrdinal: 1,
@@ -573,8 +751,8 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		JournalID: in.FirstJournalID, SourceType: wal.JournalOrderFunding, SourceID: in.OrderID,
 		SourceOrdinal: 1, AssetID: initialAsset, ReservationID: in.ReservationID,
 		Postings: []wal.Posting{
-			{AccountID: in.AccountID, LedgerAccountCode: wal.LedgerUserAvailable, AssetID: initialAsset, Direction: wal.DirectionDebit, Amount: initialReserve},
-			{AccountID: in.AccountID, LedgerAccountCode: wal.LedgerUserReserved, AssetID: initialAsset, Direction: wal.DirectionCredit, Amount: initialReserve},
+			{AccountID: in.Meta.AccountID, LedgerAccountCode: wal.LedgerUserAvailable, AssetID: initialAsset, Direction: wal.DirectionDebit, Amount: initialReserve},
+			{AccountID: in.Meta.AccountID, LedgerAccountCode: wal.LedgerUserReserved, AssetID: initialAsset, Direction: wal.DirectionCredit, Amount: initialReserve},
 		},
 	}); err != nil {
 		return wal.EventBatch{}, err
@@ -590,7 +768,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 			TradeID: m.tradeID, TakerOrderID: in.OrderID, MakerOrderID: m.maker.OrderID,
 			Price: m.price, Quantity: m.qty, TakerSide: in.Side, MakerSide: m.maker.Side,
 			ExpectedTakerVersion: m.takerVersionBefore, ExpectedMakerVersion: m.makerVersionBefore,
-			CommandSequence: in.CommandSequence, RequestID: in.RequestID,
+			CommandSequence: in.CommandSequence, RequestID: in.Meta.RequestID,
 			TakerClientOrderID: in.ClientOrderID, MakerClientOrderID: m.maker.ClientOrderID,
 		}); err != nil {
 			return wal.EventBatch{}, err
@@ -614,7 +792,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 		}
 		if m.takerAfter == 0 {
 			if err := events.add(wal.EventOrderFilled, &wal.OrderFilledPayload{
-				OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.AccountID,
+				OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.Meta.AccountID,
 				ReservationID: in.ReservationID, TradeID: m.tradeID, FillSize: m.qty,
 				CumulativeFilledSize: m.takerFilled, RemainingSize: 0, OrderVersion: m.takerVersionAfter,
 				ExecutedPrice: m.price,
@@ -622,7 +800,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 				return wal.EventBatch{}, err
 			}
 		} else if err := events.add(wal.EventOrderPartiallyFilled, &wal.OrderPartiallyFilledPayload{
-			OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.AccountID,
+			OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.Meta.AccountID,
 			ReservationID: in.ReservationID, TradeID: m.tradeID, FillSize: m.qty,
 			CumulativeFilledSize: m.takerFilled, RemainingSize: m.takerAfter, OrderVersion: m.takerVersionAfter,
 			ExecutedPrice: m.price,
@@ -694,7 +872,7 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 	}
 	if orderType == wal.OrderLimit && takerRemaining > 0 {
 		if err := events.add(wal.EventOrderOpened, &wal.OrderOpenedPayload{
-			OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.AccountID,
+			OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, AccountID: in.Meta.AccountID,
 			ReservationID: in.ReservationID, Side: in.Side, Price: in.Price,
 			RemainingSize: takerRemaining, OrderVersion: takerVersion + 1,
 			PlacementSeq: state.LastPlacementSeq + 1,
@@ -702,21 +880,33 @@ func planOrder(state *ledger.StateStore, in PlaceInput, orderType wal.OrderType)
 			return wal.EventBatch{}, err
 		}
 	}
-	return buildBatch(command, in.RequestID, in.WALSequence, in.CommandSequence, in.CreatedAt,
-		events.events, in.OrderID, matchSummaries, wal.ExecutionSucceeded, affectedAccounts, state.Accounts)
+	return buildBatch(batchMeta, events.events, in.OrderID, matchSummaries, wal.ExecutionSucceeded, affectedAccounts, state.Accounts)
 }
 
 func planRejectedMarket(state *ledger.StateStore, in PlaceInput) (wal.EventBatch, error) {
+	if err := validateCommandMeta(in.Meta, wal.CommandPlaceMarket); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if !wal.ValidClientOrderID(in.ClientOrderID) {
+		return wal.EventBatch{}, fmt.Errorf("matching: invalid clientOrderId")
+	}
+	if err := verifyPlaceRequestHash(in.Meta, in.Market, in.Side, in.Price, in.Quantity, in.ClientOrderID, wal.OrderMarket); err != nil {
+		return wal.EventBatch{}, err
+	}
+	batchMeta := batchMeta{
+		command: wal.CommandPlaceMarket, requestID: in.Meta.RequestID, clientID: in.Meta.ClientID,
+		idempotencyKey: in.Meta.IdempotencyKey, requestHash: in.Meta.RequestHash,
+		walSeq: in.WALSequence, cmdSeq: in.CommandSequence, createdAt: in.CreatedAt,
+	}
 	events := &eventBuilder{nextEventSeq: in.FirstEventSequence, market: in.Market, timestamp: in.CreatedAt}
 	if err := events.add(wal.EventOrderRejected, &wal.OrderRejectedPayload{
-		OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, RequestID: in.RequestID,
-		AccountID: in.AccountID, ReservationID: 0, Side: in.Side, OrderType: wal.OrderMarket,
+		OrderID: in.OrderID, ClientOrderID: in.ClientOrderID, RequestID: in.Meta.RequestID,
+		AccountID: in.Meta.AccountID, ReservationID: 0, Side: in.Side, OrderType: wal.OrderMarket,
 		Price: 0, OriginalSize: in.Quantity, Reason: wal.OrderRejectedInsufficientLiquidity, OrderVersion: 1,
 	}); err != nil {
 		return wal.EventBatch{}, err
 	}
-	return buildBatch(wal.CommandPlaceMarket, in.RequestID, in.WALSequence, in.CommandSequence, in.CreatedAt,
-		events.events, in.OrderID, nil, wal.ExecutionRejected, nil, state.Accounts)
+	return buildBatch(batchMeta, events.events, in.OrderID, nil, wal.ExecutionRejected, nil, state.Accounts)
 }
 
 func PlanLimit(state *ledger.StateStore, in PlaceInput) (wal.EventBatch, error) {
@@ -734,8 +924,16 @@ func PlanCancel(state *ledger.StateStore, in CancelInput) (wal.EventBatch, error
 	if !state.Control.FundsTradingEnabled {
 		return wal.EventBatch{}, fmt.Errorf("matching: funds trading disabled")
 	}
-	if in.Market == "" || in.OrderID == 0 || in.RequestID == "" || in.WALSequence == 0 ||
-		in.CommandSequence == 0 || in.FirstEventSequence == 0 || in.FirstJournalID == 0 || in.CreatedAt < 0 {
+	if err := validateCommandMeta(in.Meta, wal.CommandCancel); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if err := verifyCancelRequestHash(in.Meta, in.Market, in.OrderID); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if err := validateCancelCursorInputs(state, in); err != nil {
+		return wal.EventBatch{}, err
+	}
+	if in.Market == "" || in.OrderID == 0 || in.CreatedAt < 0 {
 		return wal.EventBatch{}, fmt.Errorf("matching: invalid cancel input")
 	}
 	if _, ok := state.Markets[in.Market]; !ok {
@@ -749,7 +947,7 @@ func PlanCancel(state *ledger.StateStore, in CancelInput) (wal.EventBatch, error
 		(order.Status != ledger.OrderOpen && order.Status != ledger.OrderPartiallyFilled) {
 		return wal.EventBatch{}, fmt.Errorf("matching: order %d cannot cancel", in.OrderID)
 	}
-	if in.AccountID != 0 && order.AccountID != in.AccountID {
+	if order.AccountID != in.Meta.AccountID {
 		return wal.EventBatch{}, fmt.Errorf("matching: cancel account mismatch")
 	}
 	reservation, ok := state.Reservations[order.ReservationID]
@@ -765,7 +963,7 @@ func PlanCancel(state *ledger.StateStore, in CancelInput) (wal.EventBatch, error
 	canceledSize := order.RemainingSize
 	releaseAmount := reservation.RemainingAmount
 	if err := events.add(wal.EventOrderCanceled, &wal.OrderCanceledPayload{
-		OrderID: order.OrderID, ClientOrderID: order.ClientOrderID, RequestID: in.RequestID,
+		OrderID: order.OrderID, ClientOrderID: order.ClientOrderID, RequestID: in.Meta.RequestID,
 		AccountID: order.AccountID, ReservationID: order.ReservationID,
 		CanceledSize: canceledSize, CumulativeFilledSize: order.FilledSize, RemainingSize: 0,
 		OrderVersion: order.Version + 1, Reason: wal.OrderCanceledByClient,
@@ -790,6 +988,10 @@ func PlanCancel(state *ledger.StateStore, in CancelInput) (wal.EventBatch, error
 	}); err != nil {
 		return wal.EventBatch{}, err
 	}
-	return buildBatch(wal.CommandCancel, in.RequestID, in.WALSequence, in.CommandSequence, in.CreatedAt,
-		events.events, order.OrderID, nil, wal.ExecutionSucceeded, []uint64{order.AccountID}, state.Accounts)
+	batchMeta := batchMeta{
+		command: wal.CommandCancel, requestID: in.Meta.RequestID, clientID: in.Meta.ClientID,
+		idempotencyKey: in.Meta.IdempotencyKey, requestHash: in.Meta.RequestHash,
+		walSeq: in.WALSequence, cmdSeq: in.CommandSequence, createdAt: in.CreatedAt,
+	}
+	return buildBatch(batchMeta, events.events, order.OrderID, nil, wal.ExecutionSucceeded, []uint64{order.AccountID}, state.Accounts)
 }

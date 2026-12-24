@@ -4,15 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/cloakscn/crypto-exchange/domain"
 )
 
 func newTestWALPath(t *testing.T) string {
@@ -20,19 +20,29 @@ func newTestWALPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "wal.log")
 }
 
-func openWAL(t *testing.T, path string) *WAL {
+// openStrictWALForTest opens or creates a strict WAL through the only
+// production WAL entry point, OpenStrict. It replaces the retired legacy
+// openWAL helper that called the removed wal.Open path.
+func openStrictWALForTest(t *testing.T, path string) *WAL {
 	t.Helper()
-	w, err := Open(path)
+	w, err := OpenStrict(path)
 	if err != nil {
-		t.Fatalf("Open(%s): %v", path, err)
+		t.Fatalf("OpenStrict(%s): %v", path, err)
 	}
 	return w
 }
 
-func appendBatch(t *testing.T, w *WAL, batch domain.EventBatch) {
+// appendStrictBatch appends one strict batch at its own WALSequence through
+// AppendExpected and asserts that the durable sequence matches the requested
+// batch sequence.
+func appendStrictBatch(t *testing.T, w *WAL, batch EventBatch) {
 	t.Helper()
-	if err := w.Append(batch); err != nil {
-		t.Fatalf("Append(seq=%d): %v", batch.WALSequence, err)
+	seq, err := w.AppendExpected(batch.WALSequence, batch)
+	if err != nil {
+		t.Fatalf("AppendExpected(seq=%d): %v", batch.WALSequence, err)
+	}
+	if seq != batch.WALSequence {
+		t.Fatalf("AppendExpected returned seq=%d want %d", seq, batch.WALSequence)
 	}
 }
 
@@ -43,7 +53,10 @@ func closeWAL(t *testing.T, w *WAL) {
 	}
 }
 
-func assertDiskFile(t *testing.T, path string, want []domain.EventBatch) []byte {
+// assertDiskFile walks the raw WAL file frame by frame, verifies each frame
+// header/CRC and strict single-schema payload, and asserts that decoding the
+// on-disk file yields the expected batches in order with no trailing bytes.
+func assertDiskFile(t *testing.T, path string, want []EventBatch) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -70,9 +83,9 @@ func assertDiskFile(t *testing.T, path string, want []domain.EventBatch) []byte 
 		if got, wantCRC := recordCRC(headerRaw[:HeaderSize-4], payload), header.CRC32; got != wantCRC {
 			t.Fatalf("record %d crc = 0x%08x want 0x%08x", i, got, wantCRC)
 		}
-		gotBatch, err := decodePayload(payload)
+		gotBatch, err := decodeStrictEventBatch(payload)
 		if err != nil {
-			t.Fatalf("record %d decode payload: %v", i, err)
+			t.Fatalf("record %d decode strict payload: %v", i, err)
 		}
 		if !reflect.DeepEqual(gotBatch, batch) {
 			t.Fatalf("record %d batch mismatch:\n got=%#v\nwant=%#v", i, gotBatch, batch)
@@ -109,10 +122,34 @@ func appendRawBytes(t *testing.T, path string, data []byte) {
 	}
 }
 
-func TestOpenCreatesNewWAL(t *testing.T) {
+// legacyDomainPayloadBytes builds a deterministic Stage 3.5 legacy domain
+// payload fixture in test code only. It never uses production legacy codecs;
+// the frame builder adds the legacy CXWL v1 header and CRC so OpenStrict
+// classification (ErrLegacyWALFormat) can be exercised after the old online
+// codec was removed.
+func legacyDomainPayloadBytes(seq uint64, full bool) []byte {
+	if !full {
+		return []byte(fmt.Sprintf(`{"walSequence":%d,"commandSequence":%d,"commandType":"PLACE_LIMIT","requestId":"req-legacy","events":[{"type":"OrderAccepted","data":{"EventSeq":%d,"Timestamp":1700000000000,"Market":"ETH","OrderID":%d,"ClientOrderID":"legacy-client","RequestID":"req-legacy","Side":"BID","OrderType":"LIMIT","Price":10000,"OriginalSize":100,"OrderVersion":1}}],"createdAt":1700000000123}`, seq, seq, seq, seq))
+	}
+	return []byte(fmt.Sprintf(`{"walSequence":%d,"commandSequence":%d,"commandType":"PLACE_MARKET","requestId":"req-legacy-full","idempotencyKey":"legacy-key","events":[{"type":"OrderAccepted","data":{"EventSeq":101,"Timestamp":1700000000001,"Market":"ETH","OrderID":9007199254740997,"ClientOrderID":"legacy-a","RequestID":"req-accept","Side":"BID","OrderType":"LIMIT","Price":9007199254740993,"OriginalSize":9007199254740995,"OrderVersion":1}},{"type":"OrderOpened","data":{"EventSeq":102,"Timestamp":1700000000002,"Market":"ETH","OrderID":9007199254740997,"ClientOrderID":"legacy-o","Side":"BID","Price":9007199254740994,"RemainingSize":9007199254740997,"OrderVersion":2,"PlacementSeq":9007199254741001}},{"type":"TradeExecuted","data":{"EventSeq":103,"Timestamp":1700000000003,"Market":"ETH","TradeID":9007199254741003,"TakerOrderID":9007199254740997,"MakerOrderID":9007199254740999,"Price":9007199254740996,"Quantity":9007199254740999,"TakerSide":"BID","MakerSide":"ASK","ExpectedTakerVersion":5,"ExpectedMakerVersion":6,"CommandSequence":77,"RequestID":"req-trade","TakerClientOrderID":"legacy-t","MakerClientOrderID":"legacy-m"}},{"type":"OrderPartiallyFilled","data":{"EventSeq":104,"Timestamp":1700000000004,"Market":"ETH","OrderID":9007199254740999,"ClientOrderID":"legacy-p","TradeID":9007199254741003,"FillSize":9007199254741000,"CumulativeFilledSize":9007199254741001,"RemainingSize":9007199254741002,"OrderVersion":7,"ExecutedPrice":9007199254741001}},{"type":"OrderFilled","data":{"EventSeq":105,"Timestamp":1700000000005,"Market":"ETH","OrderID":9007199254740997,"ClientOrderID":"legacy-f","TradeID":9007199254741003,"FillSize":9007199254741004,"CumulativeFilledSize":9007199254741005,"RemainingSize":0,"OrderVersion":8,"ExecutedPrice":9007199254741004}},{"type":"OrderCanceled","data":{"EventSeq":106,"Timestamp":1700000000006,"Market":"ETH","OrderID":9007199254741013,"ClientOrderID":"legacy-c","RequestID":"req-cancel","CanceledSize":9007199254741007,"CumulativeFilledSize":9007199254741008,"RemainingSize":0,"OrderVersion":9,"Reason":"user canceled"}},{"type":"OrderRejected","data":{"EventSeq":107,"Timestamp":1700000000007,"Market":"ETH","OrderID":9007199254741015,"ClientOrderID":"legacy-r","RequestID":"req-rejected","Side":"ASK","OrderType":"MARKET","Price":0,"OriginalSize":9007199254741009,"Reason":"INSUFFICIENT_LIQUIDITY","OrderVersion":1}}],"createdAt":1700000001234,"idempotencyResult":{"ClientID":"client-full","Key":"legacy-key","Scope":"PLACE_MARKET","RequestHash":"legacy-hash","ExecutionStatus":"SUCCEEDED","OrderID":9007199254741017,"OriginalResponseSummary":{"HTTPStatus":200,"Outcome":"MARKET_MATCHED","Message":"legacy"},"MatchesSummary":[{"MakerOrderID":9007199254740999,"Price":9007199254741000,"Size":9007199254741001}],"WALSequence":%d,"EventSequenceStart":101,"EventSequenceEnd":107,"CommandSequence":%d,"CreatedAt":1700000001234,"ExpiresAt":1800000000456,"RetentionPolicy":"permanent"}}`, seq, seq+100, seq, seq+100))
+}
+
+func legacyDomainRecordBytes(t *testing.T, frameSeq uint64, seq uint64, full bool) []byte {
+	t.Helper()
+	rec, err := buildRecord(frameSeq, 1700000000000, legacyDomainPayloadBytes(seq, full))
+	if err != nil {
+		t.Fatalf("buildRecord legacy fixture: %v", err)
+	}
+	return rec
+}
+
+// TestOpenStrictCreatesNewWAL verifies that OpenStrict initializes a fresh
+// strict WAL with an empty sequence and never creates a legacy .lock file.
+// It guards against reintroducing the legacy Open path or its lock artifact.
+func TestOpenStrictCreatesNewWAL(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	defer w.Close()
+	w := openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 
 	info, err := os.Stat(path)
 	if err != nil {
@@ -121,52 +158,64 @@ func TestOpenCreatesNewWAL(t *testing.T) {
 	if info.Size() != 0 {
 		t.Fatalf("new WAL size = %d want 0", info.Size())
 	}
-	if w.LastWALSequence() != 0 || w.RecordCount() != 0 || w.TailTruncatedBytes() != 0 {
-		t.Fatalf("unexpected initial state: seq=%d records=%d truncated=%d",
-			w.LastWALSequence(), w.RecordCount(), w.TailTruncatedBytes())
+	if w.LastWALSequence() != 0 || w.RecordCount() != 0 {
+		t.Fatalf("unexpected initial state: seq=%d records=%d",
+			w.LastWALSequence(), w.RecordCount())
 	}
-	batches, err := w.ReadAll()
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if len(batches) != 0 {
-		t.Fatalf("new WAL has %d records", len(batches))
+	if len(records) != 0 {
+		t.Fatalf("new WAL has %d records", len(records))
 	}
-	if _, err := os.Stat(path + ".lock"); err != nil {
-		t.Fatalf("lock file missing: %v", err)
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("strict WAL must not create .lock file: %v", err)
+	}
+	if _, err := w.AppendExpected(1, strictTestBatch(1, "key-1")); err != nil {
+		t.Fatalf("AppendExpected after fresh open: %v", err)
 	}
 }
 
-func TestOpenEmptyExistingFileRecovery(t *testing.T) {
+// TestOpenStrictEmptyExistingFileRecovery verifies that OpenStrict accepts a
+// pre-existing zero-byte WAL as an empty strict WAL and that appending then
+// reopening preserves the strict record. It guards empty-file recovery without
+// the removed legacy Open truncation path.
+func TestOpenStrictEmptyExistingFileRecovery(t *testing.T) {
 	path := newTestWALPath(t)
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatalf("create empty file: %v", err)
 	}
-	w := openWAL(t, path)
-	if w.LastWALSequence() != 0 || w.RecordCount() != 0 || w.TailTruncatedBytes() != 0 {
-		t.Fatalf("empty file state: seq=%d records=%d truncated=%d",
-			w.LastWALSequence(), w.RecordCount(), w.TailTruncatedBytes())
+	w := openStrictWALForTest(t, path)
+	if w.LastWALSequence() != 0 || w.RecordCount() != 0 {
+		t.Fatalf("empty file state: seq=%d records=%d",
+			w.LastWALSequence(), w.RecordCount())
 	}
-	appendBatch(t, w, simpleBatch(1))
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
-	defer w.Close()
-	batches, err := w.ReadAll()
+	w = openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if len(batches) != 1 || batches[0].WALSequence != 1 {
-		t.Fatalf("unexpected recovered batches: %+v", batches)
+	if len(records) != 1 || records[0].WALSequence != 1 {
+		t.Fatalf("unexpected recovered records: %+v", records)
 	}
 }
 
-func TestAppendSingleAndMultipleAndReopen(t *testing.T) {
+// TestAppendExpectedSingleAndMultipleAndReopen verifies sequential strict
+// AppendExpected writes, frame header contents, reopen visibility, and raw
+// on-disk strict payload identity across multiple records.
+func TestAppendExpectedSingleAndMultipleAndReopen(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 
-	b1 := simpleBatch(1)
-	appendBatch(t, w, b1)
+	b1 := strictTestBatch(1, "key-1")
+	b2 := strictTestBatch(2, "key-2")
+	b3 := strictTestBatch(3, "key-3")
+	appendStrictBatch(t, w, b1)
 	if w.LastWALSequence() != 1 || w.RecordCount() != 1 {
 		t.Fatalf("after first append: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
@@ -181,113 +230,136 @@ func TestAppendSingleAndMultipleAndReopen(t *testing.T) {
 		t.Fatalf("header walSeq = %d want 1", seq)
 	}
 
-	b2 := simpleBatch(2)
-	b3 := simpleBatch(3)
-	appendBatch(t, w, b2)
-	appendBatch(t, w, b3)
+	appendStrictBatch(t, w, b2)
+	appendStrictBatch(t, w, b3)
 	if w.LastWALSequence() != 3 || w.RecordCount() != 3 {
 		t.Fatalf("after three appends: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
-	defer w.Close()
+	w = openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 	if w.LastWALSequence() != 3 || w.RecordCount() != 3 {
 		t.Fatalf("reopen state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
-	batches, err := w.ReadAll()
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	want := []domain.EventBatch{b1, b2, b3}
-	if !reflect.DeepEqual(batches, want) {
-		t.Fatalf("ReadAll mismatch:\n got=%#v\nwant=%#v", batches, want)
+	want := []EventBatch{b1, b2, b3}
+	if len(records) != len(want) {
+		t.Fatalf("record count = %d want %d", len(records), len(want))
+	}
+	for i := range want {
+		if !reflect.DeepEqual(records[i].Batch, want[i]) {
+			t.Fatalf("record %d mismatch:\n got=%#v\nwant=%#v", i, records[i].Batch, want[i])
+		}
 	}
 	assertDiskFile(t, path, want)
 }
 
-func TestFullEventBatchRoundTripPreservesPrecisionAndIdempotency(t *testing.T) {
+func strictLargePrecisionBatch(seq uint64) EventBatch {
+	batch := strictTestBatch(seq, "key-large")
+	orderID := uint64(9007199254740997)
+	batch.Events[0].Data.Payload = &OrderAcceptedPayload{
+		OrderID:       orderID,
+		ClientOrderID: "client-large",
+		RequestID:     "req-1",
+		AccountID:     1,
+		ReservationID: 9007199254740999,
+		Side:          SideBid,
+		OrderType:     OrderLimit,
+		Price:         9007199254740993,
+		OriginalSize:  9007199254740995,
+		OrderVersion:  1,
+	}
+	batch.IdempotencyResult.OrderID = &orderID
+	matches := []MatchSummary{{
+		MakerOrderID: 9007199254741001,
+		Price:        9007199254740993,
+		Size:         9007199254740995,
+	}}
+	batch.IdempotencyResult.MatchesSummary = &matches
+	return batch
+}
+
+// TestAppendExpectedPreservesLargePrecisionAndIdempotency verifies that the
+// strict WAL path preserves fixed-point integers above 2^53 and the persisted
+// idempotency result across append, on-disk encoding and strict reopen.
+// It replaces the retired legacy domain codec round-trip test while retaining
+// the exact-integer precision and idempotency retention constraints.
+func TestAppendExpectedPreservesLargePrecisionAndIdempotency(t *testing.T) {
 	path := newTestWALPath(t)
-	want := fullBatch(1)
-	w := openWAL(t, path)
-	appendBatch(t, w, want)
+	want := strictLargePrecisionBatch(1)
+	w := openStrictWALForTest(t, path)
+	appendStrictBatch(t, w, want)
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
-	defer w.Close()
-	batches, err := w.ReadAll()
+	w = openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if len(batches) != 1 {
-		t.Fatalf("record count = %d want 1", len(batches))
+	if len(records) != 1 {
+		t.Fatalf("record count = %d want 1", len(records))
 	}
-	got := batches[0]
+	got := records[0].Batch
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("full batch round trip mismatch:\n got=%#v\nwant=%#v", got, want)
+		t.Fatalf("large precision batch round trip mismatch:\n got=%#v\nwant=%#v", got, want)
 	}
-	accepted, ok := got.Events[0].(*domain.OrderAccepted)
+	accepted, ok := got.Events[0].Data.Payload.(*OrderAcceptedPayload)
 	if !ok {
-		t.Fatalf("event 0 type = %T", got.Events[0])
+		t.Fatalf("payload type = %T", got.Events[0].Data.Payload)
 	}
-	if accepted.Price != domain.PriceTicks(9007199254740993) ||
-		accepted.OriginalSize != domain.QtyUnits(9007199254740995) ||
-		accepted.OrderID != 9007199254740997 {
+	if accepted.Price != 9007199254740993 || accepted.OriginalSize != 9007199254740995 ||
+		accepted.OrderID != 9007199254740997 || accepted.ReservationID != 9007199254740999 {
 		t.Fatalf("fixed-point values changed: %+v", accepted)
 	}
 	if got.IdempotencyResult == nil {
 		t.Fatal("IdempotencyResult lost")
 	}
-	if !reflect.DeepEqual(got.IdempotencyResult, want.IdempotencyResult) {
-		t.Fatalf("IdempotencyResult changed: %#v", got.IdempotencyResult)
+	if got.IdempotencyResult.OrderID == nil || *got.IdempotencyResult.OrderID != 9007199254740997 {
+		t.Fatalf("IdempotencyResult OrderID lost: %+v", got.IdempotencyResult.OrderID)
 	}
-	if got.IdempotencyResult.ExpiresAt == nil || *got.IdempotencyResult.ExpiresAt != 1800000000456 {
-		t.Fatalf("ExpiresAt lost: %v", got.IdempotencyResult.ExpiresAt)
+	if got.IdempotencyResult.MatchesSummary == nil || len(*got.IdempotencyResult.MatchesSummary) != 1 {
+		t.Fatalf("MatchesSummary lost: %+v", got.IdempotencyResult.MatchesSummary)
 	}
-	wantTypes := []domain.EventType{
-		domain.EventTypeOrderAccepted,
-		domain.EventTypeOrderOpened,
-		domain.EventTypeTradeExecuted,
-		domain.EventTypeOrderPartiallyFilled,
-		domain.EventTypeOrderFilled,
-		domain.EventTypeOrderCanceled,
-		domain.EventTypeOrderRejected,
-	}
-	for i, wt := range wantTypes {
-		if got.Events[i].EventType() != wt {
-			t.Fatalf("event %d type = %s want %s", i, got.Events[i].EventType(), wt)
-		}
+	if got.IdempotencyResult.ExpiresAt != nil {
+		t.Fatalf("ExpiresAt must stay nil: %v", got.IdempotencyResult.ExpiresAt)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	payloadText := string(raw[HeaderSize:])
 	if !bytes.Contains(raw, []byte("9007199254740993")) ||
 		!bytes.Contains(raw, []byte("9007199254740995")) {
-		t.Fatalf("on-disk payload lost exact integers: %s", payloadText)
+		t.Fatalf("on-disk payload lost exact integers: %s", raw[HeaderSize:])
 	}
 }
 
-func TestAppendRejectsDuplicateAndGapSequences(t *testing.T) {
+// TestAppendExpectedRejectsDuplicateAndGapSequences verifies AppendExpected
+// rejects duplicate, gap and out-of-order expected sequences without modifying
+// the file or sequence state, and that subsequent valid appends continue.
+func TestAppendExpectedRejectsDuplicateAndGapSequences(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	defer w.Close()
+	w := openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 
-	appendBatch(t, w, simpleBatch(1))
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
 	sizeAfterOne := info.Size()
 
-	if err := w.Append(simpleBatch(1)); !errors.Is(err, ErrSequenceDuplicate) {
+	if _, err := w.AppendExpected(1, strictTestBatch(1, "key-1")); !errors.Is(err, ErrSequenceDuplicate) {
 		t.Fatalf("duplicate sequence error = %v, want %v", err, ErrSequenceDuplicate)
 	}
-	if err := w.Append(simpleBatch(3)); !errors.Is(err, ErrSequenceGap) {
+	if _, err := w.AppendExpected(3, strictTestBatch(3, "key-3")); !errors.Is(err, ErrSequenceGap) {
 		t.Fatalf("gap sequence error = %v, want %v", err, ErrSequenceGap)
 	}
-	if err := w.Append(simpleBatch(0)); !errors.Is(err, ErrSequenceOutOfOrder) {
+	if _, err := w.AppendExpected(0, strictTestBatch(0, "key-0")); !errors.Is(err, ErrSequenceOutOfOrder) {
 		t.Fatalf("zero sequence error = %v, want %v", err, ErrSequenceOutOfOrder)
 	}
 	info, err = os.Stat(path)
@@ -299,54 +371,54 @@ func TestAppendRejectsDuplicateAndGapSequences(t *testing.T) {
 			info.Size(), sizeAfterOne, w.LastWALSequence(), w.RecordCount())
 	}
 
-	appendBatch(t, w, simpleBatch(2))
-	batches, err := w.ReadAll()
+	appendStrictBatch(t, w, strictTestBatch(2, "key-2"))
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if len(batches) != 2 || batches[0].WALSequence != 1 || batches[1].WALSequence != 2 {
-		t.Fatalf("unexpected batches after recovery from rejected appends: %+v", batches)
+	if len(records) != 2 || records[0].WALSequence != 1 || records[1].WALSequence != 2 {
+		t.Fatalf("unexpected records after recovery from rejected appends: %+v", records)
 	}
 }
 
-func TestScanRejectsSequenceGapAndDuplicate(t *testing.T) {
+// TestOpenStrictRejectsSequenceGapAndDuplicate verifies that the strict scan
+// rejects WAL sequence gaps and duplicates as ErrCorruptWAL wrapping the
+// specific sequence error, without modifying the file. It replaces the legacy
+// Open gap/duplicate test with strict classification semantics.
+func TestOpenStrictRejectsSequenceGapAndDuplicate(t *testing.T) {
 	t.Run("gap", func(t *testing.T) {
 		path := newTestWALPath(t)
 		recs := [][]byte{
-			rawRecordBytes(t, 1, simpleBatch(1)),
-			rawRecordBytes(t, 3, simpleBatch(3)),
+			strictRecordForTest(t, 1, strictTestBatch(1, "key-1")),
+			strictRecordForTest(t, 3, strictTestBatch(3, "key-3")),
 		}
 		data := writeRawFile(t, path, recs...)
-		w, err := Open(path)
-		if !errors.Is(err, ErrSequenceGap) {
-			if w != nil {
-				_ = w.Close()
-			}
-			t.Fatalf("Open error = %v, want %v", err, ErrSequenceGap)
+		w, err := OpenStrict(path)
+		if w != nil {
+			_ = w.Close()
+			t.Fatal("OpenStrict returned WAL on sequence gap")
 		}
-		after, _ := os.ReadFile(path)
-		if !bytes.Equal(after, data) {
-			t.Fatal("corrupted file was modified on sequence gap")
+		if !errors.Is(err, ErrCorruptWAL) || !errors.Is(err, ErrSequenceGap) {
+			t.Fatalf("OpenStrict error = %v, want ErrCorruptWAL wrapping ErrSequenceGap", err)
 		}
+		assertDirUnchanged(t, filepath.Dir(path), map[string][]byte{"wal.log": data})
 	})
 	t.Run("duplicate", func(t *testing.T) {
 		path := newTestWALPath(t)
 		recs := [][]byte{
-			rawRecordBytes(t, 1, simpleBatch(1)),
-			rawRecordBytes(t, 1, simpleBatch(1)),
+			strictRecordForTest(t, 1, strictTestBatch(1, "key-1")),
+			strictRecordForTest(t, 1, strictTestBatch(1, "key-1")),
 		}
 		data := writeRawFile(t, path, recs...)
-		w, err := Open(path)
-		if !errors.Is(err, ErrSequenceDuplicate) {
-			if w != nil {
-				_ = w.Close()
-			}
-			t.Fatalf("Open error = %v, want %v", err, ErrSequenceDuplicate)
+		w, err := OpenStrict(path)
+		if w != nil {
+			_ = w.Close()
+			t.Fatal("OpenStrict returned WAL on duplicate sequence")
 		}
-		after, _ := os.ReadFile(path)
-		if !bytes.Equal(after, data) {
-			t.Fatal("corrupted file was modified on duplicate sequence")
+		if !errors.Is(err, ErrCorruptWAL) || !errors.Is(err, ErrSequenceDuplicate) {
+			t.Fatalf("OpenStrict error = %v, want ErrCorruptWAL wrapping ErrSequenceDuplicate", err)
 		}
+		assertDirUnchanged(t, filepath.Dir(path), map[string][]byte{"wal.log": data})
 	})
 }
 
@@ -361,39 +433,36 @@ func oversizedRecordHeader(seq uint64) []byte {
 	return header
 }
 
-func TestReadFromFiltersByWALSequence(t *testing.T) {
+// TestReadAllRecordsReturnsRecordsInOrderAndRejectsClosed verifies that the
+// strict read API returns all records in file order and that all strict
+// operations return ErrClosed after Close. It replaces the retired legacy
+// ReadFrom filtering test; sequence filtering is an Engine responsibility now.
+func TestReadAllRecordsReturnsRecordsInOrderAndRejectsClosed(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 	for seq := uint64(1); seq <= 3; seq++ {
-		appendBatch(t, w, simpleBatch(seq))
+		appendStrictBatch(t, w, strictTestBatch(seq, fmt.Sprintf("key-%d", seq)))
 	}
-
-	for _, tc := range []struct {
-		start uint64
-		want  []uint64
-	}{
-		{0, []uint64{1, 2, 3}},
-		{1, []uint64{1, 2, 3}},
-		{2, []uint64{2, 3}},
-		{3, []uint64{3}},
-		{4, []uint64{}},
-		{10, []uint64{}},
-	} {
-		batches, err := w.ReadFrom(tc.start)
-		if err != nil {
-			t.Fatalf("ReadFrom(%d): %v", tc.start, err)
-		}
-		got := make([]uint64, 0, len(batches))
-		for _, batch := range batches {
-			got = append(got, batch.WALSequence)
-		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Fatalf("ReadFrom(%d) sequences = %v want %v", tc.start, got, tc.want)
-		}
+	records, err := w.ReadAllRecords()
+	if err != nil {
+		t.Fatalf("ReadAllRecords: %v", err)
+	}
+	got := make([]uint64, 0, len(records))
+	for _, record := range records {
+		got = append(got, record.WALSequence)
+	}
+	if !reflect.DeepEqual(got, []uint64{1, 2, 3}) {
+		t.Fatalf("ReadAllRecords sequences = %v want [1 2 3]", got)
 	}
 	closeWAL(t, w)
-	if _, err := w.ReadFrom(1); !errors.Is(err, ErrClosed) {
-		t.Fatalf("ReadFrom after Close error = %v, want %v", err, ErrClosed)
+	if _, err := w.ReadAllRecords(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ReadAllRecords after Close error = %v, want %v", err, ErrClosed)
+	}
+	if _, err := w.NextSequence(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("NextSequence after Close error = %v, want %v", err, ErrClosed)
+	}
+	if _, err := w.AppendExpected(4, strictTestBatch(4, "key-4")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("AppendExpected after Close error = %v, want %v", err, ErrClosed)
 	}
 }
 
@@ -435,128 +504,168 @@ func corruptWALRecordBytes(t *testing.T, path string, recordIndex int, headerByt
 	}
 }
 
-func TestReadFromValidatesWholeWALBeforeStartSequence(t *testing.T) {
+// TestReadAllRecordsValidatesWholeWAL verifies that ReadAllRecords validates
+// every preceding record before returning any records and reports CRC or
+// header corruption in the middle of the WAL instead of skipping it.
+func TestReadAllRecordsValidatesWholeWAL(t *testing.T) {
 	cases := []struct {
 		name       string
 		headerByte int
-		want       error
+		readWant   error
+		openWants  []error
 	}{
-		{"middle_crc_corruption", -1, ErrCRCMismatch},
-		{"middle_magic_corruption", 0, ErrInvalidMagic},
+		{"middle_crc_corruption", -1, ErrCRCMismatch, []error{ErrCorruptWAL, ErrCRCMismatch}},
+		{"middle_magic_corruption", 0, ErrInvalidMagic, []error{ErrUnsupportedWALFormat, ErrInvalidMagic}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := newTestWALPath(t)
-			w := openWAL(t, path)
+			w := openStrictWALForTest(t, path)
 			for seq := uint64(1); seq <= 3; seq++ {
-				appendBatch(t, w, simpleBatch(seq))
+				appendStrictBatch(t, w, strictTestBatch(seq, fmt.Sprintf("key-%d", seq)))
 			}
-			// Corrupt the middle record (WALSequence=2). ReadFrom(3) must still
-			// validate the complete WAL instead of skipping earlier records.
+			// Corrupt the middle record (WALSequence=2). Reading all records
+			// must still validate the complete WAL instead of skipping earlier
+			// records.
 			corruptWALRecordBytes(t, path, 1, tc.headerByte)
-			if batches, err := w.ReadFrom(3); !errors.Is(err, tc.want) {
-				t.Fatalf("ReadFrom(3) batches=%d err=%v, want %v", len(batches), err, tc.want)
-			}
-			if _, err := w.ReadAll(); !errors.Is(err, tc.want) {
-				t.Fatalf("ReadAll err=%v, want %v", err, tc.want)
+			if records, err := w.ReadAllRecords(); !errors.Is(err, tc.readWant) {
+				t.Fatalf("ReadAllRecords records=%d err=%v, want %v", len(records), err, tc.readWant)
 			}
 			closeWAL(t, w)
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			for _, want := range tc.openWants {
+				if _, err := OpenStrict(path); !errors.Is(err, want) {
+					t.Fatalf("OpenStrict error = %v, want %v", err, want)
+				}
+			}
+			afterOpen, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile after OpenStrict: %v", err)
+			}
+			if !bytes.Equal(after, afterOpen) {
+				t.Fatal("corrupted WAL modified by failed OpenStrict")
+			}
 		})
 	}
 }
 
-func TestOpenRejectsCorruptedRecords(t *testing.T) {
-	valid1 := rawRecordBytes(t, 1, simpleBatch(1))
-	valid2 := rawRecordBytes(t, 2, simpleBatch(2))
-	valid3 := rawRecordBytes(t, 3, simpleBatch(3))
+func assertOpenStrictRejectsUnchanged(t *testing.T, path string, before []byte, wants ...error) {
+	t.Helper()
+	w, err := OpenStrict(path)
+	if err == nil {
+		_ = w.Close()
+		t.Fatalf("OpenStrict succeeded on corrupted file, want error %v", wants)
+	}
+	for _, want := range wants {
+		if !errors.Is(err, want) {
+			t.Fatalf("OpenStrict error = %v, want %v", err, want)
+		}
+	}
+	after, readErr := os.ReadFile(path)
+	if readErr != nil {
+		t.Fatalf("ReadFile after failed OpenStrict: %v", readErr)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatalf("corrupted file modified by failed OpenStrict: len %d -> %d", len(before), len(after))
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+		t.Fatalf("unexpected directory entries after failed OpenStrict: %v", entries)
+	}
+}
+
+// TestOpenStrictRejectsCorruptedRecords verifies strict classification and
+// byte preservation for header, CRC, payload, sequence mismatch, oversized
+// payload and legacy domain payload corruption. It replaces the legacy Open
+// corruption test with OpenStrict semantics.
+func TestOpenStrictRejectsCorruptedRecords(t *testing.T) {
+	valid1 := strictRecordForTest(t, 1, strictTestBatch(1, "key-1"))
+	valid2 := strictRecordForTest(t, 2, strictTestBatch(2, "key-2"))
+	valid3 := strictRecordForTest(t, 3, strictTestBatch(3, "key-3"))
 
 	t.Run("magic", func(t *testing.T) {
 		path := newTestWALPath(t)
 		bad := append([]byte(nil), valid1...)
 		bad[0] = 'X'
 		data := writeRawFile(t, path, bad, valid2)
-		assertOpenRejectsUnchanged(t, path, data, ErrInvalidMagic)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrUnsupportedWALFormat, ErrInvalidMagic)
 	})
 	t.Run("version", func(t *testing.T) {
 		path := newTestWALPath(t)
 		bad := append([]byte(nil), valid1...)
 		bad[4] = FormatVersion + 1
 		data := writeRawFile(t, path, bad, valid2)
-		assertOpenRejectsUnchanged(t, path, data, ErrUnsupportedVersion)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrUnsupportedWALFormat, ErrUnsupportedVersion)
 	})
 	t.Run("record_type", func(t *testing.T) {
 		path := newTestWALPath(t)
 		bad := append([]byte(nil), valid1...)
 		bad[5] = 9
 		data := writeRawFile(t, path, bad, valid2)
-		assertOpenRejectsUnchanged(t, path, data, ErrInvalidRecordType)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrUnsupportedWALFormat, ErrInvalidRecordType)
 	})
 	t.Run("crc32", func(t *testing.T) {
 		path := newTestWALPath(t)
 		bad := append([]byte(nil), valid2...)
 		bad[len(bad)-1] ^= 0xff
 		data := writeRawFile(t, path, valid1, bad, valid3)
-		assertOpenRejectsUnchanged(t, path, data, ErrCRCMismatch)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrCorruptWAL, ErrCRCMismatch)
 	})
 	t.Run("invalid_payload", func(t *testing.T) {
 		path := newTestWALPath(t)
-		badPayload := []byte(`{"events":[{"type":"OrderAccepted","data":{"EventSeq":"bad"}}]}`)
+		badPayload := []byte(`{"walSequence":1}`)
 		badRec, err := buildRecord(2, 1700000000000, badPayload)
 		if err != nil {
 			t.Fatalf("buildRecord: %v", err)
 		}
 		data := writeRawFile(t, path, valid1, badRec, valid3)
-		assertOpenRejectsUnchanged(t, path, data, ErrInvalidPayload)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrCorruptWAL, ErrInvalidPayload)
+	})
+	t.Run("legacy_domain_payload", func(t *testing.T) {
+		path := newTestWALPath(t)
+		badRec := legacyDomainRecordBytes(t, 2, 2, false)
+		data := writeRawFile(t, path, valid1, badRec, valid3)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrLegacyWALFormat)
 	})
 	t.Run("header_payload_sequence_mismatch", func(t *testing.T) {
 		path := newTestWALPath(t)
-		bad := rawRecordBytes(t, 2, simpleBatch(3))
+		bad := strictRecordForTest(t, 2, strictTestBatch(3, "key-3"))
 		data := writeRawFile(t, path, valid1, bad)
-		assertOpenRejectsUnchanged(t, path, data, ErrSequenceMismatch)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrCorruptWAL, ErrSequenceMismatch)
 	})
 	t.Run("payload_too_large", func(t *testing.T) {
 		path := newTestWALPath(t)
 		data := writeRawFile(t, path, valid1, oversizedRecordHeader(2))
-		assertOpenRejectsUnchanged(t, path, data, ErrPayloadTooLarge)
+		assertOpenStrictRejectsUnchanged(t, path, data, ErrCorruptWAL, ErrPayloadTooLarge)
 	})
 }
 
-func assertOpenRejectsUnchanged(t *testing.T, path string, before []byte, want error) {
-	t.Helper()
-	w, err := Open(path)
-	if err == nil {
-		_ = w.Close()
-		t.Fatalf("Open succeeded on corrupted file, want error %v", want)
-	}
-	if !errors.Is(err, want) {
-		t.Fatalf("Open error = %v, want %v", err, want)
-	}
-	after, readErr := os.ReadFile(path)
-	if readErr != nil {
-		t.Fatalf("ReadFile after failed Open: %v", readErr)
-	}
-	if !bytes.Equal(after, before) {
-		t.Fatalf("corrupted file modified by failed Open: len %d -> %d", len(before), len(after))
-	}
-}
-
+// TestMiddleRecordCorruptionRejectedAndNotTruncated verifies that corruption
+// in a middle record is rejected as corruption and never truncated as if it
+// were a torn tail, preserving the full original byte sequence.
 func TestMiddleRecordCorruptionRejectedAndNotTruncated(t *testing.T) {
 	path := newTestWALPath(t)
-	rec1 := rawRecordBytes(t, 1, simpleBatch(1))
-	rec2 := rawRecordBytes(t, 2, simpleBatch(2))
-	rec3 := rawRecordBytes(t, 3, simpleBatch(3))
+	rec1 := strictRecordForTest(t, 1, strictTestBatch(1, "key-1"))
+	rec2 := strictRecordForTest(t, 2, strictTestBatch(2, "key-2"))
+	rec3 := strictRecordForTest(t, 3, strictTestBatch(3, "key-3"))
 
 	corrupted := append([]byte(nil), rec2...)
 	corrupted[len(corrupted)-5] ^= 0xff
 	data := writeRawFile(t, path, rec1, corrupted, rec3)
 
-	w, err := Open(path)
+	w, err := OpenStrict(path)
 	if err == nil {
 		_ = w.Close()
-		t.Fatal("Open succeeded on middle record corruption")
+		t.Fatal("OpenStrict succeeded on middle record corruption")
 	}
-	if !errors.Is(err, ErrCRCMismatch) {
-		t.Fatalf("Open error = %v, want %v", err, ErrCRCMismatch)
+	if !errors.Is(err, ErrCorruptWAL) || !errors.Is(err, ErrCRCMismatch) {
+		t.Fatalf("OpenStrict error = %v, want ErrCorruptWAL wrapping %v", err, ErrCRCMismatch)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -570,15 +679,18 @@ func TestMiddleRecordCorruptionRejectedAndNotTruncated(t *testing.T) {
 	}
 }
 
-func TestAppendRejectsOversizedPayload(t *testing.T) {
+// TestAppendExpectedRejectsOversizedPayload verifies that an oversized strict
+// payload is rejected before any bytes are written, leaves the WAL usable, and
+// does not advance the sequence.
+func TestAppendExpectedRejectsOversizedPayload(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	defer w.Close()
+	w := openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 
-	big := simpleBatch(1)
-	big.RequestID = string(bytes.Repeat([]byte("x"), MaxPayloadLength+1))
-	if err := w.Append(big); !errors.Is(err, ErrPayloadTooLarge) {
-		t.Fatalf("oversized Append error = %v, want %v", err, ErrPayloadTooLarge)
+	big := strictTestBatch(1, "key-1")
+	big.IdempotencyResult.OriginalResponseSummary.Message = strings.Repeat("x", MaxPayloadLength+1)
+	if _, err := w.AppendExpected(1, big); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("oversized AppendExpected error = %v, want %v", err, ErrPayloadTooLarge)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -587,236 +699,89 @@ func TestAppendRejectsOversizedPayload(t *testing.T) {
 	if info.Size() != 0 || w.LastWALSequence() != 0 {
 		t.Fatalf("oversized append wrote data: size=%d seq=%d", info.Size(), w.LastWALSequence())
 	}
-	appendBatch(t, w, simpleBatch(1))
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 }
 
-func TestOpenRecoversPartialTailHeaderAndPayload(t *testing.T) {
-	setup := func(t *testing.T) (string, int64, []domain.EventBatch) {
-		t.Helper()
-		path := newTestWALPath(t)
-		w := openWAL(t, path)
-		b1, b2 := simpleBatch(1), simpleBatch(2)
-		appendBatch(t, w, b1)
-		appendBatch(t, w, b2)
-		closeWAL(t, w)
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("stat: %v", err)
-		}
-		return path, info.Size(), []domain.EventBatch{b1, b2}
+// TestOpenStrictRejectsTruncatedTailWithoutModification verifies that partial
+// headers, partial payloads and invalid partial headers at EOF are rejected
+// with ErrCorruptWAL/ErrTruncatedRecord and that the file is left byte-for-byte
+// unchanged with no truncation. It replaces the legacy Open auto-truncation
+// behavior with the Stage 3.6 strict fail-closed policy.
+func TestOpenStrictRejectsTruncatedTailWithoutModification(t *testing.T) {
+	validDir := t.TempDir()
+	validPath := filepath.Join(validDir, "wal.log")
+	w := openStrictWALForTest(t, validPath)
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
+	appendStrictBatch(t, w, strictTestBatch(2, "key-2"))
+	closeWAL(t, w)
+	validPrefix, err := os.ReadFile(validPath)
+	if err != nil {
+		t.Fatalf("ReadFile valid prefix: %v", err)
 	}
+	next := strictRecordForTest(t, 3, strictTestBatch(3, "key-3"))
+	payloadLen := len(next) - HeaderSize
 
-	t.Run("partial_header", func(t *testing.T) {
-		path, validSize, want := setup(t)
-		next := rawRecordBytes(t, 3, simpleBatch(3))
-		partial := next[:HeaderSize/2]
-		appendRawBytes(t, path, partial)
-
-		w := openWAL(t, path)
-		if w.LastWALSequence() != 2 || w.RecordCount() != 2 {
-			t.Fatalf("recovered state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
-		}
-		if w.TailTruncatedBytes() != int64(len(partial)) {
-			t.Fatalf("truncated bytes = %d want %d", w.TailTruncatedBytes(), len(partial))
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("stat after recovery: %v", err)
-		}
-		if info.Size() != validSize {
-			t.Fatalf("file size after recovery = %d want %d", info.Size(), validSize)
-		}
-		batches, err := w.ReadAll()
-		if err != nil {
-			t.Fatalf("ReadAll: %v", err)
-		}
-		if !reflect.DeepEqual(batches, want) {
-			t.Fatalf("recovered batches mismatch")
-		}
-		appendBatch(t, w, simpleBatch(3))
-		closeWAL(t, w)
-
-		w = openWAL(t, path)
-		defer w.Close()
-		batches, err = w.ReadAll()
-		if err != nil {
-			t.Fatalf("ReadAll after continue: %v", err)
-		}
-		if len(batches) != 3 || batches[2].WALSequence != 3 {
-			t.Fatalf("sequence not continued: %+v", batches)
-		}
-		assertDiskFile(t, path, []domain.EventBatch{want[0], want[1], simpleBatch(3)})
-	})
-
-	t.Run("partial_payload", func(t *testing.T) {
-		path, validSize, want := setup(t)
-		next := rawRecordBytes(t, 3, simpleBatch(3))
-		payloadLen := len(next) - HeaderSize
-		partial := next[:HeaderSize+payloadLen/2]
-		appendRawBytes(t, path, partial)
-
-		w := openWAL(t, path)
-		if w.LastWALSequence() != 2 || w.RecordCount() != 2 {
-			t.Fatalf("recovered state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
-		}
-		if w.TailTruncatedBytes() != int64(len(partial)) {
-			t.Fatalf("truncated bytes = %d want %d", w.TailTruncatedBytes(), len(partial))
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("stat after recovery: %v", err)
-		}
-		if info.Size() != validSize {
-			t.Fatalf("file size after recovery = %d want %d", info.Size(), validSize)
-		}
-		batches, err := w.ReadAll()
-		if err != nil {
-			t.Fatalf("ReadAll: %v", err)
-		}
-		if !reflect.DeepEqual(batches, want) {
-			t.Fatalf("recovered batches mismatch")
-		}
-		appendBatch(t, w, simpleBatch(3))
-		closeWAL(t, w)
-
-		w = openWAL(t, path)
-		defer w.Close()
-		batches, err = w.ReadAll()
-		if err != nil {
-			t.Fatalf("ReadAll after continue: %v", err)
-		}
-		if len(batches) != 3 || batches[2].WALSequence != 3 {
-			t.Fatalf("sequence not continued: %+v", batches)
-		}
-		assertDiskFile(t, path, []domain.EventBatch{want[0], want[1], simpleBatch(3)})
-	})
-
-	t.Run("only_partial_header_truncated_to_empty", func(t *testing.T) {
-		path := newTestWALPath(t)
-		next := rawRecordBytes(t, 1, simpleBatch(1))
-		partial := next[:5]
-		if err := os.WriteFile(path, partial, 0600); err != nil {
-			t.Fatalf("write partial: %v", err)
-		}
-		w := openWAL(t, path)
-		defer w.Close()
-		if w.LastWALSequence() != 0 || w.RecordCount() != 0 {
-			t.Fatalf("state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
-		}
-		if w.TailTruncatedBytes() != int64(len(partial)) {
-			t.Fatalf("truncated = %d want %d", w.TailTruncatedBytes(), len(partial))
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("stat: %v", err)
-		}
-		if info.Size() != 0 {
-			t.Fatalf("file size = %d want 0", info.Size())
-		}
-		appendBatch(t, w, simpleBatch(1))
-	})
-
-	t.Run("invalid_partial_header_rejected", func(t *testing.T) {
-		path := newTestWALPath(t)
-		data := writeRawFile(t, path, []byte("ZZ"))
-		assertOpenRejectsUnchanged(t, path, data, ErrInvalidMagic)
-	})
-
-	checkTail := func(t *testing.T, cut func([]byte) []byte) {
-		t.Helper()
-		path, validSize, want := setup(t)
-		next := rawRecordBytes(t, 3, simpleBatch(3))
-		partial := cut(next)
-		appendRawBytes(t, path, partial)
-
-		w := openWAL(t, path)
-		if w.LastWALSequence() != 2 || w.RecordCount() != 2 {
-			_ = w.Close()
-			t.Fatalf("recovered state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
-		}
-		if w.TailTruncatedBytes() != int64(len(partial)) {
-			_ = w.Close()
-			t.Fatalf("truncated bytes = %d want %d", w.TailTruncatedBytes(), len(partial))
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			_ = w.Close()
-			t.Fatalf("stat after recovery: %v", err)
-		}
-		if info.Size() != validSize {
-			_ = w.Close()
-			t.Fatalf("file size after recovery = %d want %d", info.Size(), validSize)
-		}
-		batches, err := w.ReadAll()
-		if err != nil {
-			_ = w.Close()
-			t.Fatalf("ReadAll: %v", err)
-		}
-		if !reflect.DeepEqual(batches, want) {
-			_ = w.Close()
-			t.Fatalf("recovered batches mismatch")
-		}
-		appendBatch(t, w, simpleBatch(3))
-		if w.LastWALSequence() != 3 {
-			_ = w.Close()
-			t.Fatalf("next sequence = %d want 3", w.LastWALSequence())
-		}
-		closeWAL(t, w)
-
-		w = openWAL(t, path)
-		batches, err = w.ReadAll()
-		if err != nil {
-			_ = w.Close()
-			t.Fatalf("ReadAll after continue: %v", err)
-		}
-		if len(batches) != 3 || batches[2].WALSequence != 3 {
-			_ = w.Close()
-			t.Fatalf("sequence not continued: %+v", batches)
-		}
-		closeWAL(t, w)
-		assertDiskFile(t, path, []domain.EventBatch{want[0], want[1], simpleBatch(3)})
+	cases := []struct {
+		name string
+		data []byte
+		want []error
+	}{
+		{"partial_header", append(append([]byte(nil), validPrefix...), next[:HeaderSize/2]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"partial_payload", append(append([]byte(nil), validPrefix...), next[:HeaderSize+payloadLen/2]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"one_byte_tail", append(append([]byte(nil), validPrefix...), next[:1]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"31_byte_header_tail", append(append([]byte(nil), validPrefix...), next[:HeaderSize-1]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"payload_missing_last_byte", append(append([]byte(nil), validPrefix...), next[:len(next)-1]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"only_partial_header", append([]byte(nil), next[:5]...), []error{ErrCorruptWAL, ErrTruncatedRecord}},
+		{"invalid_partial_header", []byte("ZZ"), []error{ErrCorruptWAL, ErrTruncatedRecord, ErrInvalidMagic}},
 	}
-
-	t.Run("one_byte_tail", func(t *testing.T) {
-		checkTail(t, func(rec []byte) []byte { return rec[:1] })
-	})
-	t.Run("31_byte_header_tail", func(t *testing.T) {
-		checkTail(t, func(rec []byte) []byte { return rec[:HeaderSize-1] })
-	})
-	t.Run("payload_missing_last_byte", func(t *testing.T) {
-		checkTail(t, func(rec []byte) []byte { return rec[:len(rec)-1] })
-	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := newTestWALPath(t)
+			data := writeRawFile(t, path, tc.data)
+			assertOpenStrictRejectsUnchanged(t, path, data, tc.want...)
+		})
+	}
 }
 
-func TestSingleInstanceLockMutualExclusion(t *testing.T) {
+// TestOpenStrictSingleInstanceLockMutualExclusion verifies that only one
+// OpenStrict instance can hold the WAL data fd lock at a time, that the lock
+// is released by Close, and that no legacy .lock file is created.
+func TestOpenStrictSingleInstanceLockMutualExclusion(t *testing.T) {
 	path := newTestWALPath(t)
-	w1 := openWAL(t, path)
+	w1 := openStrictWALForTest(t, path)
 
-	w2, err := Open(path)
+	w2, err := OpenStrict(path)
 	if err == nil {
 		_ = w2.Close()
-		t.Fatal("second Open succeeded while first instance held lock")
+		t.Fatal("second OpenStrict succeeded while first instance held lock")
 	}
 	if !errors.Is(err, ErrLocked) {
-		t.Fatalf("second Open error = %v, want %v", err, ErrLocked)
+		t.Fatalf("second OpenStrict error = %v, want %v", err, ErrLocked)
 	}
 	closeWAL(t, w1)
 
-	w3, err := Open(path)
+	w3, err := OpenStrict(path)
 	if err != nil {
-		t.Fatalf("Open after Close: %v", err)
+		t.Fatalf("OpenStrict after Close: %v", err)
 	}
-	appendBatch(t, w3, simpleBatch(1))
+	appendStrictBatch(t, w3, strictTestBatch(1, "key-1"))
 	closeWAL(t, w3)
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("strict WAL created legacy .lock file: %v", err)
+	}
 }
 
+// TestWALLockHelperProcess is a test-only subprocess helper for
+// TestLockAcrossProcesses. When WAL_LOCK_HELPER=1 it opens the strict WAL,
+// signals readiness, holds the data fd lock until stdin closes, then closes the
+// WAL and exits with a non-zero code on setup/cleanup failure.
 func TestWALLockHelperProcess(t *testing.T) {
 	if os.Getenv("WAL_LOCK_HELPER") != "1" {
 		return
 	}
-	w, err := Open(os.Getenv("WAL_LOCK_PATH"))
+	w, err := OpenStrict(os.Getenv("WAL_LOCK_PATH"))
 	if err != nil {
-		_, _ = os.Stderr.WriteString("helper Open: " + err.Error())
+		_, _ = os.Stderr.WriteString("helper OpenStrict: " + err.Error())
 		os.Exit(2)
 	}
 	if err := os.WriteFile(os.Getenv("WAL_LOCK_READY"), []byte("locked"), 0600); err != nil {
@@ -833,9 +798,15 @@ func TestWALLockHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
+// TestLockAcrossProcesses verifies that the exclusive data fd lock acquired by
+// OpenStrict is honored across OS processes: a second process/attempt gets
+// ErrLocked until the holder exits, then a new OpenStrict succeeds and can
+// append. The ready marker is kept outside the WAL data directory so the
+// strict data directory whitelist remains valid.
 func TestLockAcrossProcesses(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "wal.log")
+	dataDir := filepath.Join(dir, "data")
+	path := filepath.Join(dataDir, "wal.log")
 	ready := filepath.Join(dir, "ready")
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestWALLockHelperProcess$")
@@ -873,13 +844,13 @@ func TestLockAcrossProcesses(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	w, err := Open(path)
+	w, err := OpenStrict(path)
 	if err == nil {
 		_ = w.Close()
-		t.Fatal("Open succeeded while another process held WAL lock")
+		t.Fatal("OpenStrict succeeded while another process held WAL lock")
 	}
 	if !errors.Is(err, ErrLocked) {
-		t.Fatalf("Open error = %v want %v (stderr=%s)", err, ErrLocked, stderr.String())
+		t.Fatalf("OpenStrict error = %v want %v (stderr=%s)", err, ErrLocked, stderr.String())
 	}
 
 	if err := stdin.Close(); err != nil {
@@ -890,54 +861,62 @@ func TestLockAcrossProcesses(t *testing.T) {
 	}
 	exited = true
 
-	w, err = Open(path)
+	w, err = OpenStrict(path)
 	if err != nil {
-		t.Fatalf("Open after helper exit: %v", err)
+		t.Fatalf("OpenStrict after helper exit: %v", err)
 	}
-	appendBatch(t, w, simpleBatch(1))
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 	closeWAL(t, w)
 }
 
+// TestCloseThenReopenContinuesAppend verifies Close is idempotent, reopening
+// continues strict sequence numbering, and the on-disk frames match the
+// appended batches.
 func TestCloseThenReopenContinuesAppend(t *testing.T) {
 	path := newTestWALPath(t)
-	b1, b2 := simpleBatch(1), simpleBatch(2)
+	b1, b2 := strictTestBatch(1, "key-1"), strictTestBatch(2, "key-2")
 
-	w := openWAL(t, path)
-	appendBatch(t, w, b1)
+	w := openStrictWALForTest(t, path)
+	appendStrictBatch(t, w, b1)
 	closeWAL(t, w)
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
+	w = openStrictWALForTest(t, path)
 	if w.LastWALSequence() != 1 {
 		_ = w.Close()
 		t.Fatalf("reopened LastWALSequence = %d want 1", w.LastWALSequence())
 	}
-	appendBatch(t, w, b2)
+	appendStrictBatch(t, w, b2)
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
+	w = openStrictWALForTest(t, path)
 	if w.LastWALSequence() != 2 || w.RecordCount() != 2 {
 		_ = w.Close()
 		t.Fatalf("state after continue append: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
-	batches, err := w.ReadAll()
+	records, err := w.ReadAllRecords()
 	if err != nil {
 		_ = w.Close()
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if !reflect.DeepEqual(batches, []domain.EventBatch{b1, b2}) {
+	if len(records) != 2 || !reflect.DeepEqual(records[0].Batch, b1) || !reflect.DeepEqual(records[1].Batch, b2) {
 		_ = w.Close()
-		t.Fatalf("records mismatch: %+v", batches)
+		t.Fatalf("records mismatch: %+v", records)
 	}
 	closeWAL(t, w)
-	assertDiskFile(t, path, []domain.EventBatch{b1, b2})
+	assertDiskFile(t, path, []EventBatch{b1, b2})
 }
 
-func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
+// TestAppendExpectedFailureMakesInstanceUnusable verifies injected write,
+// partial-write and fsync failures fail only the current append, mark the
+// instance unusable, never advance the durable sequence, and that a partial
+// tail is rejected by strict reopen without truncation. Faults are injected at
+// the package-internal writeFn/syncFn fields (not real disk faults).
+func TestAppendExpectedFailureMakesInstanceUnusable(t *testing.T) {
 	t.Run("write_failure", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
-		appendBatch(t, w, simpleBatch(1))
+		w := openStrictWALForTest(t, path)
+		appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatalf("stat: %v", err)
@@ -947,8 +926,8 @@ func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
 		w.writeFn = func([]byte) (int, error) {
 			return 0, errors.New("injected write failure")
 		}
-		if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrWriteFailed) {
-			t.Fatalf("Append after injected write failure = %v, want %v", err, ErrWriteFailed)
+		if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrWriteFailed) {
+			t.Fatalf("AppendExpected after injected write failure = %v, want %v", err, ErrWriteFailed)
 		}
 		if w.LastWALSequence() != 1 {
 			t.Fatalf("sequence advanced on failed append: %d", w.LastWALSequence())
@@ -957,8 +936,8 @@ func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
 		if info.Size() != sizeBefore {
 			t.Fatalf("file size changed on failed write: %d -> %d", sizeBefore, info.Size())
 		}
-		if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrUnusable) {
-			t.Fatalf("second Append error = %v, want %v", err, ErrUnusable)
+		if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrUnusable) {
+			t.Fatalf("second AppendExpected error = %v, want %v", err, ErrUnusable)
 		}
 		info, _ = os.Stat(path)
 		if info.Size() != sizeBefore {
@@ -966,21 +945,21 @@ func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
 		}
 		closeWAL(t, w)
 
-		w = openWAL(t, path)
-		defer w.Close()
-		batches, err := w.ReadAll()
+		w = openStrictWALForTest(t, path)
+		defer closeWAL(t, w)
+		records, err := w.ReadAllRecords()
 		if err != nil {
-			t.Fatalf("ReadAll after reopen: %v", err)
+			t.Fatalf("ReadAllRecords after reopen: %v", err)
 		}
-		if len(batches) != 1 || batches[0].WALSequence != 1 {
-			t.Fatalf("unexpected recovered records: %+v", batches)
+		if len(records) != 1 || records[0].WALSequence != 1 {
+			t.Fatalf("unexpected recovered records: %+v", records)
 		}
 	})
 
-	t.Run("partial_write_failure_recovers_tail", func(t *testing.T) {
+	t.Run("partial_write_failure_fails_strict_reopen", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
-		appendBatch(t, w, simpleBatch(1))
+		w := openStrictWALForTest(t, path)
+		appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 		info, _ := os.Stat(path)
 		sizeBefore := info.Size()
 
@@ -992,55 +971,62 @@ func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
 			n, _ := origWrite(p[:len(p)/2])
 			return n, errors.New("injected partial write failure")
 		}
-		if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrWriteFailed) {
-			t.Fatalf("Append partial write error = %v, want %v", err, ErrWriteFailed)
+		if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrWriteFailed) {
+			t.Fatalf("AppendExpected partial write error = %v, want %v", err, ErrWriteFailed)
 		}
-		if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrUnusable) {
-			t.Fatalf("second Append error = %v, want %v", err, ErrUnusable)
+		if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrUnusable) {
+			t.Fatalf("second AppendExpected error = %v, want %v", err, ErrUnusable)
 		}
 		info, _ = os.Stat(path)
 		if info.Size() <= sizeBefore {
 			t.Fatalf("partial write did not reach file")
 		}
 		closeWAL(t, w)
-
-		w = openWAL(t, path)
-		defer w.Close()
-		if w.LastWALSequence() != 1 || w.TailTruncatedBytes() == 0 {
-			t.Fatalf("tail recovery after partial write failed: seq=%d truncated=%d",
-				w.LastWALSequence(), w.TailTruncatedBytes())
+		after, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile after partial write: %v", err)
 		}
-		info, _ = os.Stat(path)
-		if info.Size() != sizeBefore {
-			t.Fatalf("file size after tail recovery = %d want %d", info.Size(), sizeBefore)
+		w, err = OpenStrict(path)
+		if err == nil {
+			_ = w.Close()
+			t.Fatal("OpenStrict succeeded on partially written tail")
 		}
-		appendBatch(t, w, simpleBatch(2))
+		if !errors.Is(err, ErrCorruptWAL) || !errors.Is(err, ErrTruncatedRecord) {
+			t.Fatalf("OpenStrict error = %v, want ErrCorruptWAL wrapping %v", err, ErrTruncatedRecord)
+		}
+		afterOpen, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile after failed reopen: %v", err)
+		}
+		if !bytes.Equal(after, afterOpen) {
+			t.Fatal("partial tail file modified by failed OpenStrict")
+		}
 	})
 
 	t.Run("fsync_failure", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
-		appendBatch(t, w, simpleBatch(1))
+		w := openStrictWALForTest(t, path)
+		appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 		info, _ := os.Stat(path)
 		sizeBefore := info.Size()
 
 		w.syncFn = func() error { return errors.New("injected fsync failure") }
-		if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrSyncFailed) {
-			t.Fatalf("Append fsync error = %v, want %v", err, ErrSyncFailed)
+		if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrSyncFailed) {
+			t.Fatalf("AppendExpected fsync error = %v, want %v", err, ErrSyncFailed)
 		}
 		if w.LastWALSequence() != 1 {
 			t.Fatalf("sequence advanced despite fsync failure: %d", w.LastWALSequence())
 		}
-		if err := w.Append(simpleBatch(3)); !errors.Is(err, ErrUnusable) {
-			t.Fatalf("second Append error = %v, want %v", err, ErrUnusable)
+		if _, err := w.AppendExpected(3, strictTestBatch(3, "key-3")); !errors.Is(err, ErrUnusable) {
+			t.Fatalf("second AppendExpected error = %v, want %v", err, ErrUnusable)
 		}
 		info, _ = os.Stat(path)
 		if info.Size() <= sizeBefore {
 			t.Fatalf("expected record bytes written before fsync failure")
 		}
 		sizeAfterFailure := info.Size()
-		if err := w.Append(simpleBatch(3)); !errors.Is(err, ErrUnusable) {
-			t.Fatalf("third Append error = %v, want %v", err, ErrUnusable)
+		if _, err := w.AppendExpected(3, strictTestBatch(3, "key-3")); !errors.Is(err, ErrUnusable) {
+			t.Fatalf("third AppendExpected error = %v, want %v", err, ErrUnusable)
 		}
 		info, _ = os.Stat(path)
 		if info.Size() != sizeAfterFailure {
@@ -1050,87 +1036,100 @@ func TestAppendFailureMakesInstanceUnusable(t *testing.T) {
 	})
 }
 
+// TestCloseIsIdempotentAndReleasesResources verifies Close can be called
+// repeatedly, all strict operations return ErrClosed afterwards, and a strict
+// reopen reads the previously appended record.
 func TestCloseIsIdempotentAndReleasesResources(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	appendBatch(t, w, simpleBatch(1))
+	w := openStrictWALForTest(t, path)
+	appendStrictBatch(t, w, strictTestBatch(1, "key-1"))
 	if err := w.Close(); err != nil {
 		t.Fatalf("first Close: %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if err := w.Append(simpleBatch(2)); !errors.Is(err, ErrClosed) {
-		t.Fatalf("Append after Close = %v, want %v", err, ErrClosed)
+	if _, err := w.AppendExpected(2, strictTestBatch(2, "key-2")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("AppendExpected after Close = %v, want %v", err, ErrClosed)
 	}
-	if _, err := w.ReadAll(); !errors.Is(err, ErrClosed) {
-		t.Fatalf("ReadAll after Close = %v, want %v", err, ErrClosed)
+	if _, err := w.ReadAllRecords(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ReadAllRecords after Close = %v, want %v", err, ErrClosed)
 	}
-	if err := w.Scan(func(domain.EventBatch) error { return nil }); !errors.Is(err, ErrClosed) {
-		t.Fatalf("Scan after Close = %v, want %v", err, ErrClosed)
+	if _, err := w.NextSequence(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("NextSequence after Close = %v, want %v", err, ErrClosed)
 	}
 
-	w = openWAL(t, path)
-	defer w.Close()
-	batches, err := w.ReadAll()
+	w = openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll after reopen: %v", err)
+		t.Fatalf("ReadAllRecords after reopen: %v", err)
 	}
-	if len(batches) != 1 || batches[0].WALSequence != 1 {
-		t.Fatalf("unexpected batches: %+v", batches)
+	if len(records) != 1 || records[0].WALSequence != 1 {
+		t.Fatalf("unexpected records: %+v", records)
 	}
 }
 
+// TestMultipleRestartsMaintainContinuousSequence verifies strict reopen across
+// repeated restarts sees the previous durable sequence and continues appending
+// with continuous WAL sequences and identical on-disk strict payloads.
 func TestMultipleRestartsMaintainContinuousSequence(t *testing.T) {
 	path := newTestWALPath(t)
 	const restarts = 5
-	var want []domain.EventBatch
+	var want []EventBatch
 	for i := 1; i <= restarts; i++ {
-		w := openWAL(t, path)
+		w := openStrictWALForTest(t, path)
 		if got, expected := w.LastWALSequence(), uint64(i-1); got != expected {
 			t.Fatalf("restart %d: LastWALSequence = %d want %d", i, got, expected)
 		}
-		batch := simpleBatch(uint64(i))
-		appendBatch(t, w, batch)
+		batch := strictTestBatch(uint64(i), fmt.Sprintf("key-%d", i))
+		appendStrictBatch(t, w, batch)
 		want = append(want, batch)
 		closeWAL(t, w)
 	}
-	w := openWAL(t, path)
-	defer w.Close()
+	w := openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 	if w.LastWALSequence() != restarts || w.RecordCount() != restarts {
 		t.Fatalf("final state: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
-	batches, err := w.ReadAll()
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if !reflect.DeepEqual(batches, want) {
-		t.Fatalf("records after restarts mismatch")
+	if len(records) != len(want) {
+		t.Fatalf("records after restarts = %d want %d", len(records), len(want))
 	}
-	for i, batch := range batches {
-		if batch.WALSequence != uint64(i+1) {
-			t.Fatalf("record %d seq = %d want %d", i, batch.WALSequence, i+1)
+	for i, record := range records {
+		if record.WALSequence != uint64(i+1) || !reflect.DeepEqual(record.Batch, want[i]) {
+			t.Fatalf("record %d = %#v want seq %d", i, record, i+1)
 		}
 	}
 	assertDiskFile(t, path, want)
 }
 
-func TestConcurrentAppendIsSerialized(t *testing.T) {
+// TestConcurrentAppendExpectedIsSerialized verifies that concurrent
+// AppendExpected calls for the same expected sequence are serialized by the
+// WAL mutex: exactly one succeeds, all losers receive sequence errors, exactly
+// one record is written, and strict reread matches that record.
+func TestConcurrentAppendExpectedIsSerialized(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	defer w.Close()
+	w := openStrictWALForTest(t, path)
+	defer closeWAL(t, w)
 
 	const workers = 16
-	batch := simpleBatch(1)
+	batch := strictTestBatch(1, "key-1")
+	start := make(chan struct{})
 	var wg sync.WaitGroup
 	errs := make([]error, workers)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			errs[idx] = w.Append(batch)
+			<-start
+			_, errs[idx] = w.AppendExpected(1, batch)
 		}(i)
 	}
+	close(start)
 	wg.Wait()
 
 	successes := 0
@@ -1139,7 +1138,7 @@ func TestConcurrentAppendIsSerialized(t *testing.T) {
 			successes++
 			continue
 		}
-		if !errors.Is(err, ErrSequenceDuplicate) && !errors.Is(err, ErrSequenceOutOfOrder) {
+		if !errors.Is(err, ErrSequenceDuplicate) && !errors.Is(err, ErrSequenceOutOfOrder) && !errors.Is(err, ErrSequenceGap) {
 			t.Fatalf("unexpected concurrent append error: %v", err)
 		}
 	}
@@ -1149,12 +1148,12 @@ func TestConcurrentAppendIsSerialized(t *testing.T) {
 	if w.LastWALSequence() != 1 || w.RecordCount() != 1 {
 		t.Fatalf("state after concurrent append: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
-	batches, err := w.ReadAll()
+	records, err := w.ReadAllRecords()
 	if err != nil {
-		t.Fatalf("ReadAll: %v", err)
+		t.Fatalf("ReadAllRecords: %v", err)
 	}
-	if len(batches) != 1 {
-		t.Fatalf("record count = %d want 1", len(batches))
+	if len(records) != 1 || !reflect.DeepEqual(records[0].Batch, batch) {
+		t.Fatalf("record count = %d records=%+v", len(records), records)
 	}
-	assertDiskFile(t, path, []domain.EventBatch{batch})
+	assertDiskFile(t, path, []EventBatch{batch})
 }

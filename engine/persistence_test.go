@@ -1,721 +1,542 @@
 package engine
 
 import (
-	"bytes"
-	"context"
-	"encoding/binary"
+	"crypto/sha256"
 	"errors"
-	"hash/crc32"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
-	"github.com/cloakscn/crypto-exchange/domain"
+	"github.com/cloakscn/crypto-exchange/ledger"
 	"github.com/cloakscn/crypto-exchange/wal"
 )
 
-func testWALPath(t *testing.T) string {
+func strictWALRecords(t *testing.T, path string, cfg EngineConfig) []wal.Record {
 	t.Helper()
-	return filepath.Join(t.TempDir(), "wal.log")
-}
-
-func testSpec() domain.MarketSpec {
-	return DefaultMarketSpec()
-}
-
-func testPrice(t *testing.T, text string) domain.PriceTicks {
-	t.Helper()
-	p, err := domain.ParsePriceTicks(text, testSpec())
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		t.Fatalf("parse price %q: %v", text, err)
+		t.Fatalf("abs path: %v", err)
 	}
-	return p
-}
-
-func testQty(t *testing.T, text string) domain.QtyUnits {
-	t.Helper()
-	q, err := domain.ParseQtyUnits(text, testSpec())
+	validator := func(snapshotPath string, _ uint64) error {
+		_, err := ledger.LoadSnapshotFile(snapshotPath, cfg.Markets, cfg.MaxIdempotencyEntries)
+		return err
+	}
+	w, err := wal.OpenStrict(abs, wal.WithSnapshotValidator(validator))
 	if err != nil {
-		t.Fatalf("parse qty %q: %v", text, err)
+		t.Fatalf("OpenStrict(%s): %v", abs, err)
 	}
-	return q
-}
-
-func testLimitCmd(bid bool, price, size string) Command {
-	return Command{
-		Type: CmdPlaceOrder,
-		Place: &PlaceOrderArgs{
-			Type:          LimitOrder,
-			Bid:           bid,
-			Market:        MarketETH,
-			UseFixedPoint: true,
-			PriceTicks:    mustPrice(price),
-			QtyUnits:      mustQty(size),
-		},
+	records, readErr := w.ReadAllRecords()
+	closeErr := w.Close()
+	if readErr != nil {
+		t.Fatalf("ReadAllRecords: %v", readErr)
 	}
-}
-
-func testMarketCmd(bid bool, size string) Command {
-	return Command{
-		Type: CmdPlaceOrder,
-		Place: &PlaceOrderArgs{
-			Type:          MarketOrder,
-			Bid:           bid,
-			Market:        MarketETH,
-			UseFixedPoint: true,
-			QtyUnits:      mustQty(size),
-		},
-	}
-}
-
-func testCancelCmd(orderID uint64) Command {
-	return Command{
-		Type:   CmdCancelOrder,
-		Cancel: &CancelOrderArgs{Market: MarketETH, OrderID: int64(orderID)},
-	}
-}
-
-func testWithIdem(cmd Command, key, clientID string) Command {
-	cmd.IdempotencyKey = key
-	cmd.ClientID = clientID
-	return cmd
-}
-
-func mustPrice(text string) domain.PriceTicks {
-	p, err := domain.ParsePriceTicks(text, testSpec())
-	if err != nil {
-		panic(err)
-	}
-	return p
-}
-
-func mustQty(text string) domain.QtyUnits {
-	q, err := domain.ParseQtyUnits(text, testSpec())
-	if err != nil {
-		panic(err)
-	}
-	return q
-}
-
-func openTestEngine(t *testing.T, path string) *Engine {
-	t.Helper()
-	eng, err := OpenEngine(path)
-	if err != nil {
-		t.Fatalf("OpenEngine(%s): %v", path, err)
-	}
-	return eng
-}
-
-func closeTestEngine(t *testing.T, eng *Engine) {
-	t.Helper()
-	if err := eng.CloseWithError(); err != nil {
-		t.Fatalf("CloseWithError: %v", err)
-	}
-}
-
-func testSubmit(t *testing.T, eng *Engine, cmd Command) Reply {
-	t.Helper()
-	reply, err := eng.Submit(context.Background(), cmd)
-	if err != nil {
-		t.Fatalf("Submit failed: %v", err)
-	}
-	return reply
-}
-
-func testSnapshot(t *testing.T, eng *Engine) *domain.StateStore {
-	t.Helper()
-	state := eng.StateSnapshot()
-	if state == nil {
-		t.Fatal("nil state snapshot")
-	}
-	if err := state.ValidateInvariants(); err != nil {
-		t.Fatalf("state invariant violation: %v", err)
-	}
-	return state
-}
-
-func testBook(t *testing.T, eng *Engine) BookSnapshot {
-	t.Helper()
-	reply := testSubmit(t, eng, Command{
-		Type:    CmdGetBook,
-		GetBook: &GetBookArgs{Market: MarketETH},
-	})
-	if reply.Book == nil {
-		t.Fatal("nil book snapshot")
-	}
-	return *reply.Book
-}
-
-// replayWALReferenceForTest builds a StateStore only by reading persisted WAL
-// batches and applying each batch through domain.StateStore.ApplyBatch. It does
-// not use Engine recovery code or matching.
-func replayWALReferenceForTest(t *testing.T, walPath string) (*domain.StateStore, []domain.EventBatch) {
-	t.Helper()
-	w, err := wal.Open(walPath)
-	if err != nil {
-		t.Fatalf("reference open WAL %s: %v", walPath, err)
-	}
-	batches, err := w.ReadAll()
-	if err != nil {
-		_ = w.Close()
-		t.Fatalf("reference read WAL %s: %v", walPath, err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("reference close WAL %s: %v", walPath, err)
-	}
-	_, domainSpecs := buildMarketMaps(defaultMarketSpecs())
-	state := domain.NewStateStore(domainSpecs)
-	for i, batch := range batches {
-		next, err := state.ApplyBatch(batch)
-		if err != nil {
-			t.Fatalf("reference apply WAL batch %d (walSeq=%d): %v", i, batch.WALSequence, err)
-		}
-		state = next
-	}
-	return state, batches
-}
-
-func readRawWALRecords(t *testing.T, path string) [][]byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read WAL file: %v", err)
-	}
-	var records [][]byte
-	var offset int
-	for offset < len(data) {
-		if offset+wal.HeaderSize > len(data) {
-			t.Fatalf("truncated header at offset %d", offset)
-		}
-		header := data[offset : offset+wal.HeaderSize]
-		if string(header[0:4]) != wal.Magic {
-			t.Fatalf("bad magic at offset %d: %q", offset, header[0:4])
-		}
-		payloadLen := int(binary.BigEndian.Uint32(header[24:28]))
-		end := offset + wal.HeaderSize + payloadLen
-		if end > len(data) {
-			t.Fatalf("truncated payload at offset %d", offset)
-		}
-		record := append([]byte(nil), data[offset:end]...)
-		records = append(records, record)
-		offset = end
+	if closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
 	}
 	return records
 }
 
-func walRecordSeqs(t *testing.T, path string) []uint64 {
+func fileDigest(t *testing.T, path string) [32]byte {
 	t.Helper()
-	records := readRawWALRecords(t, path)
-	seqs := make([]uint64, 0, len(records))
-	for _, record := range records {
-		seqs = append(seqs, binary.BigEndian.Uint64(record[8:16]))
-	}
-	return seqs
-}
-
-func mutateRawRecord(t *testing.T, path string, index int,
-	mutate func(header, payload []byte) ([]byte, []byte)) {
-	t.Helper()
-	records := readRawWALRecords(t, path)
-	if index < 0 || index >= len(records) {
-		t.Fatalf("record index %d out of range", index)
-	}
-	header := append([]byte(nil), records[index][:wal.HeaderSize]...)
-	payload := append([]byte(nil), records[index][wal.HeaderSize:]...)
-	header, payload = mutate(header, payload)
-	binary.BigEndian.PutUint32(header[24:28], uint32(len(payload)))
-	h := crc32.NewIEEE()
-	_, _ = h.Write(header[:28])
-	_, _ = h.Write(payload)
-	binary.BigEndian.PutUint32(header[28:32], h.Sum32())
-	records[index] = append(header, payload...)
-	if err := os.WriteFile(path, bytes.Join(records, nil), 0o600); err != nil {
-		t.Fatalf("write mutated WAL: %v", err)
-	}
-}
-
-func replacePayloadField(t *testing.T, payload []byte, old, new string) []byte {
-	t.Helper()
-	if len(old) != len(new) {
-		t.Fatal("replacement must preserve length")
-	}
-	text := string(payload)
-	if strings.Count(text, old) != 1 {
-		t.Fatalf("field %q appeared %d times in payload", old, strings.Count(text, old))
-	}
-	return []byte(strings.Replace(text, old, new, 1))
-}
-
-type faultWAL struct {
-	walHandle
-	appendFn func(domain.EventBatch) error
-	closeFn  func() error
-}
-
-func (f *faultWAL) Append(batch domain.EventBatch) error {
-	if f.appendFn != nil {
-		return f.appendFn(batch)
-	}
-	return f.walHandle.Append(batch)
-}
-
-func (f *faultWAL) Close() error {
-	baseErr := f.walHandle.Close()
-	if f.closeFn != nil {
-		return errors.Join(baseErr, f.closeFn())
-	}
-	return baseErr
-}
-
-func TestOpenEngineCreatesNewWALAndEmptyState(t *testing.T) {
-	path := testWALPath(t)
-	eng := openTestEngine(t, path)
-	if eng.Failure() != nil {
-		t.Fatalf("new engine failure = %v", eng.Failure())
-	}
-	state := testSnapshot(t, eng)
-	if state.NextOrderID != 1 || state.NextTradeID != 1 || state.LastPlacementSeq != 0 ||
-		state.LastAppliedEventSeq != 0 || state.LastAppliedWALSequence != 0 ||
-		state.LastAppliedCommandSequence != 0 || len(state.Orders) != 0 || len(state.Trades) != 0 {
-		t.Fatalf("unexpected fresh state: %+v", state)
-	}
-	info, err := os.Stat(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("stat new WAL: %v", err)
+		t.Fatalf("read %s: %v", path, err)
 	}
-	if info.Size() != 0 {
-		t.Fatalf("new WAL size = %d want 0", info.Size())
-	}
-	closeTestEngine(t, eng)
+	return sha256.Sum256(data)
 }
 
-func TestRestartRestoresBookOrdersTradesAndCursors(t *testing.T) {
-	path := testWALPath(t)
-	eng := openTestEngine(t, path)
+func dirEntryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
 
-	r1 := testSubmit(t, eng, testLimitCmd(false, "10000", "10"))
-	if r1.OrderID != 1 || r1.CommandSequence != 1 || r1.WALSequence != 1 ||
-		r1.EventSequenceStart != 1 || r1.EventSequenceEnd != 2 {
-		t.Fatalf("unexpected place 1 reply: %+v", r1)
+func TestStage36OpenEngineFreshGenesis(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wal.log")
+	eng, err := OpenEngine(path)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
 	}
-	r2 := testSubmit(t, eng, testMarketCmd(true, "4"))
-	if r2.OrderID != 2 || r2.CommandSequence != 2 || r2.WALSequence != 2 ||
-		r2.EventSequenceStart != 3 || r2.EventSequenceEnd != 6 ||
-		len(r2.Matches) != 1 || r2.Matches[0].ID != 1 ||
-		r2.Matches[0].Price != 10000 || r2.Matches[0].Size != 4 {
-		t.Fatalf("unexpected market reply: %+v", r2)
+	state := eng.StateSnapshot()
+	if state == nil {
+		t.Fatal("nil genesis snapshot")
 	}
-	r3 := testSubmit(t, eng, testLimitCmd(true, "9000", "20"))
-	if r3.OrderID != 3 || r3.CommandSequence != 3 || r3.WALSequence != 3 ||
-		r3.EventSequenceStart != 7 || r3.EventSequenceEnd != 8 {
-		t.Fatalf("unexpected place 3 reply: %+v", r3)
+	if len(state.Accounts) != 0 || len(state.Assets) != 0 || len(state.Orders) != 0 || len(state.Trades) != 0 {
+		t.Fatalf("fresh genesis not empty: accounts=%d assets=%d orders=%d trades=%d",
+			len(state.Accounts), len(state.Assets), len(state.Orders), len(state.Trades))
 	}
-	r4 := testSubmit(t, eng, testLimitCmd(true, "8000", "5"))
-	if r4.OrderID != 4 || r4.CommandSequence != 4 || r4.WALSequence != 4 ||
-		r4.EventSequenceStart != 9 || r4.EventSequenceEnd != 10 {
-		t.Fatalf("unexpected place 4 reply: %+v", r4)
+	if state.MaxIdempotencyEntries != ledger.DefaultMaxIdempotencyEntries {
+		t.Fatalf("default max entries = %d", state.MaxIdempotencyEntries)
 	}
-	r5 := testSubmit(t, eng, testCancelCmd(4))
-	if r5.OrderID != 4 || r5.CommandSequence != 5 || r5.WALSequence != 5 ||
-		r5.EventSequenceStart != 11 || r5.EventSequenceEnd != 11 {
-		t.Fatalf("unexpected cancel reply: %+v", r5)
+	if state.Cursors.LastAppliedWALSequence != 0 || state.Cursors.LastAppliedEventSequence != 0 ||
+		state.Cursors.LastAppliedCommandSequence != 0 || state.Cursors.NextOrderID != 1 ||
+		state.Cursors.NextTradeID != 1 || state.Cursors.NextReservationID != 1 ||
+		state.Cursors.NextJournalID != 1 || state.Cursors.NextCreditID != 1 {
+		t.Fatalf("unexpected genesis cursors: %+v", state.Cursors)
 	}
-	before := testSnapshot(t, eng)
-	closeTestEngine(t, eng)
-
-	eng = openTestEngine(t, path)
-	state := testSnapshot(t, eng)
-	if !reflect.DeepEqual(state, before) {
-		t.Fatalf("restored state mismatch:\n got=%+v\nwant=%+v", state, before)
+	binding, ok := state.Markets["ETH"]
+	if !ok || binding.BaseAssetID != "ETH" || binding.QuoteAssetID != "USDT" ||
+		binding.PriceScale != 100 || binding.QtyScale != 100 || binding.TickSize != 1 || binding.LotSize != 1 {
+		t.Fatalf("unexpected default market binding: %+v", binding)
 	}
-
-	maker := state.Orders[1]
-	if maker == nil || maker.Status != domain.StatusPartiallyFilled || maker.Version != 3 ||
-		maker.Price != testPrice(t, "10000") || maker.OriginalSize != testQty(t, "10") ||
-		maker.FilledSize != testQty(t, "4") || maker.RemainingSize != testQty(t, "6") ||
-		maker.CanceledSize != 0 || maker.PlacementSeq != 1 ||
-		maker.Limit == nil || maker.Limit.TotalVolume != testQty(t, "6") {
-		t.Fatalf("restored maker order = %+v", maker)
+	if state.Control.FundsModeEnabled || state.Control.FundsTradingEnabled || state.Control.ControlVersion != 0 {
+		t.Fatalf("unexpected genesis control: %+v", state.Control)
 	}
-	taker := state.Orders[2]
-	if taker == nil || taker.Status != domain.StatusFilled || taker.Version != 2 ||
-		taker.OriginalSize != testQty(t, "4") || taker.FilledSize != testQty(t, "4") ||
-		taker.RemainingSize != 0 || taker.CanceledSize != 0 || taker.Limit != nil ||
-		taker.OrderType != domain.OrderTypeMarket || taker.Price != 0 {
-		t.Fatalf("restored taker order = %+v", taker)
+	if state.Control.ConfigHash != ledger.MarketsConfigHash(state.Markets) {
+		t.Fatal("genesis control config hash mismatch")
 	}
-	openBid := state.Orders[3]
-	if openBid == nil || openBid.Status != domain.StatusOpen || openBid.Version != 2 ||
-		openBid.Price != testPrice(t, "9000") || openBid.OriginalSize != testQty(t, "20") ||
-		openBid.RemainingSize != testQty(t, "20") || openBid.PlacementSeq != 2 ||
-		openBid.Limit == nil || openBid.Limit.TotalVolume != testQty(t, "20") {
-		t.Fatalf("restored open bid = %+v", openBid)
+	if book, ok := state.Orderbooks["ETH"]; !ok || book == nil || len(book.Bids) != 0 || len(book.Asks) != 0 {
+		t.Fatalf("unexpected genesis orderbook: %+v", book)
 	}
-	canceled := state.Orders[4]
-	if canceled == nil || canceled.Status != domain.StatusCanceled || canceled.Version != 3 ||
-		canceled.OriginalSize != testQty(t, "5") || canceled.FilledSize != 0 ||
-		canceled.CanceledSize != testQty(t, "5") || canceled.RemainingSize != 0 ||
-		canceled.Limit != nil || canceled.PlacementSeq != 3 {
-		t.Fatalf("restored canceled order = %+v", canceled)
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
 	}
-	trade := state.Trades[1]
-	if trade == nil || trade.TradeID != 1 || trade.Market != string(MarketETH) ||
-		trade.TakerOrderID != 2 || trade.MakerOrderID != 1 ||
-		trade.Price != testPrice(t, "10000") || trade.Size != testQty(t, "4") ||
-		trade.EventSequence != 4 || trade.TakerSide != domain.SideBid ||
-		trade.MakerSide != domain.SideAsk || trade.TakerVersionBefore != 1 ||
-		trade.MakerVersionBefore != 2 || trade.CommandSequence != 2 {
-		t.Fatalf("restored trade = %+v", trade)
+	if records := strictWALRecords(t, path, DefaultEngineConfig()); len(records) != 0 {
+		t.Fatalf("fresh WAL records = %d, want 0", len(records))
 	}
-	if state.LastAppliedEventSeq != 11 || state.LastAppliedWALSequence != 5 ||
-		state.LastAppliedCommandSequence != 5 || state.NextOrderID != 5 ||
-		state.NextTradeID != 2 || state.LastPlacementSeq != 3 {
-		t.Fatalf("restored cursors = %+v", state)
-	}
-
-	book := testBook(t, eng)
-	if len(book.Asks) != 1 || book.Asks[0].ID != 1 || book.Asks[0].Price != 10000 ||
-		book.Asks[0].Size != 6 || len(book.Bids) != 1 || book.Bids[0].ID != 3 ||
-		book.Bids[0].Price != 9000 || book.Bids[0].Size != 20 ||
-		book.TotalAskVolume != 6 || book.TotalBidVolume != 20 {
-		t.Fatalf("restored book = %+v", book)
-	}
-
-	r6 := testSubmit(t, eng, testLimitCmd(true, "7000", "1"))
-	if r6.OrderID != 5 || r6.CommandSequence != 6 || r6.WALSequence != 6 ||
-		r6.EventSequenceStart != 12 || r6.EventSequenceEnd != 13 {
-		t.Fatalf("unexpected reply after restart: %+v", r6)
-	}
-	state = testSnapshot(t, eng)
-	if state.NextOrderID != 6 || state.NextTradeID != 2 ||
-		state.LastPlacementSeq != 4 || state.LastAppliedWALSequence != 6 ||
-		state.Orders[5] == nil || state.Orders[5].PlacementSeq != 4 {
-		t.Fatalf("unexpected state after post-restart append: %+v", state)
-	}
-	closeTestEngine(t, eng)
-
-	seqs := walRecordSeqs(t, path)
-	want := []uint64{1, 2, 3, 4, 5, 6}
-	if !reflect.DeepEqual(seqs, want) {
-		t.Fatalf("on-disk WAL sequences = %v want %v", seqs, want)
+	// Reopening an empty WAL is legal and yields the same genesis state.
+	eng2 := openEngineAt(t, path, DefaultEngineConfig())
+	if !reflect.DeepEqual(state, eng2.StateSnapshot()) {
+		t.Fatal("reopened empty WAL state differs from fresh genesis")
 	}
 }
 
-func TestRestartRestoresIdempotencyReplayAndConflict(t *testing.T) {
-	path := testWALPath(t)
-	eng := openTestEngine(t, path)
-
-	limitCmd := testWithIdem(testLimitCmd(true, "10000", "10"), "limit-key", "client-a")
-	firstLimit := testSubmit(t, eng, limitCmd)
-	if firstLimit.OrderID != 1 || firstLimit.IdempotentReplay ||
-		firstLimit.CommandSequence != 1 || firstLimit.WALSequence != 1 ||
-		firstLimit.EventSequenceStart != 1 || firstLimit.EventSequenceEnd != 2 {
-		t.Fatalf("unexpected first limit reply: %+v", firstLimit)
+func TestStage36OpenEngineConfigValidationNoSideEffects(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "nested", "data", "wal.log")
+	validBinding := defaultTestEngineConfig().Markets[0]
+	cases := []EngineConfig{
+		{Markets: nil, MaxIdempotencyEntries: 10},
+		{Markets: []ledger.MarketBinding{validBinding}, MaxIdempotencyEntries: 0},
+		{Markets: []ledger.MarketBinding{validBinding, validBinding}, MaxIdempotencyEntries: 10},
+		{Markets: []ledger.MarketBinding{{Market: "ETH", BaseAssetID: "ETH", QuoteAssetID: "ETH", PriceScale: 100, QtyScale: 100, TickSize: 1, LotSize: 1}}, MaxIdempotencyEntries: 10},
+		{Markets: []ledger.MarketBinding{{Market: "", BaseAssetID: "ETH", QuoteAssetID: "USDT", PriceScale: 100, QtyScale: 100, TickSize: 1, LotSize: 1}}, MaxIdempotencyEntries: 10},
+		{Markets: []ledger.MarketBinding{{Market: "ETH", BaseAssetID: "eth", QuoteAssetID: "USDT", PriceScale: 100, QtyScale: 100, TickSize: 1, LotSize: 1}}, MaxIdempotencyEntries: 10},
 	}
-	askReply := testSubmit(t, eng, testLimitCmd(false, "11000", "5"))
-	if askReply.OrderID != 2 {
-		t.Fatalf("unexpected ask reply: %+v", askReply)
-	}
-	marketCmd := testWithIdem(testMarketCmd(true, "2"), "market-key", "client-m")
-	firstMarket := testSubmit(t, eng, marketCmd)
-	if firstMarket.OrderID != 3 || firstMarket.IdempotentReplay ||
-		len(firstMarket.Matches) != 1 || firstMarket.Matches[0].ID != 2 ||
-		firstMarket.Matches[0].Price != 11000 || firstMarket.Matches[0].Size != 2 {
-		t.Fatalf("unexpected first market reply: %+v", firstMarket)
-	}
-	cancelCmd := testWithIdem(testCancelCmd(2), "cancel-key", "client-c")
-	firstCancel := testSubmit(t, eng, cancelCmd)
-	if firstCancel.OrderID != 2 || firstCancel.IdempotentReplay {
-		t.Fatalf("unexpected first cancel reply: %+v", firstCancel)
-	}
-	closeTestEngine(t, eng)
-
-	beforeRestartReplay := readRawWALRecords(t, path)
-	if len(beforeRestartReplay) != 4 {
-		t.Fatalf("WAL record count = %d want 4", len(beforeRestartReplay))
-	}
-
-	eng = openTestEngine(t, path)
-	defer closeTestEngine(t, eng)
-	state := testSnapshot(t, eng)
-	if len(state.IdempotencyIndex) != 3 {
-		t.Fatalf("restored idempotency index size = %d want 3", len(state.IdempotencyIndex))
-	}
-	for _, tc := range []struct {
-		clientID string
-		scope    domain.IdempotencyScope
-		key      string
-	}{
-		{"client-a", domain.ScopePlaceLimit, "limit-key"},
-		{"client-m", domain.ScopePlaceMarket, "market-key"},
-		{"client-c", domain.ScopeCancel, "cancel-key"},
-	} {
-		if _, ok := state.LookupIdempotency(tc.clientID, tc.scope, tc.key); !ok {
-			t.Fatalf("idempotency entry missing after restart: %+v", tc)
+	for i, cfg := range cases {
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("case %d Validate unexpectedly succeeded", i)
+		}
+		if _, err := OpenEngineWithConfig(path, cfg); err == nil {
+			t.Fatalf("case %d OpenEngineWithConfig unexpectedly succeeded", i)
+		}
+		if _, err := os.Stat(filepath.Join(root, "nested")); !os.IsNotExist(err) {
+			t.Fatalf("case %d created directories on config error: %v", i, err)
 		}
 	}
-	limitRes, _ := state.LookupIdempotency("client-a", domain.ScopePlaceLimit, "limit-key")
-	if limitRes.ExecutionStatus != domain.IdempotencySucceeded || limitRes.OrderID != 1 ||
-		limitRes.WALSequence != 1 || limitRes.CommandSequence != 1 ||
-		limitRes.EventSequenceStart != 1 || limitRes.EventSequenceEnd != 2 ||
-		limitRes.RequestHash == ([32]byte{}) || len(limitRes.MatchesSummary) != 0 ||
-		limitRes.OriginalResponseSummary != (domain.ResponseSummary{
-			HTTPStatus: 200, Outcome: "LIMIT_PLACED", Message: "limit order placed",
-		}) {
-		t.Fatalf("restored limit idempotency metadata mismatch: %+v", limitRes)
+}
+
+func TestStage36RestartRestoresBookOrdersTradesAndCursors(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	path := filepath.Join(t.TempDir(), "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	bootstrapTrading(t, eng)
+
+	submitCommand(t, eng, limitOrderCommand(2, "rest-ask", "rest-ask-key", false, 1_100_000, 500))
+	submitCommand(t, eng, limitOrderCommand(3, "rest-bid", "rest-bid-key", true, 900_000, 300))
+	submitCommand(t, eng, marketOrderCommand(3, "rest-buy", "rest-buy-key", true, 200))
+	before := eng.StateSnapshot()
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
 	}
-	marketRes, _ := state.LookupIdempotency("client-m", domain.ScopePlaceMarket, "market-key")
-	if marketRes.ExecutionStatus != domain.IdempotencySucceeded || marketRes.OrderID != 3 ||
-		marketRes.WALSequence != 3 || marketRes.CommandSequence != 3 ||
-		marketRes.EventSequenceStart != 5 || marketRes.EventSequenceEnd != 8 ||
-		marketRes.RequestHash == ([32]byte{}) ||
-		marketRes.OriginalResponseSummary != (domain.ResponseSummary{
-			HTTPStatus: 200, Outcome: "MARKET_MATCHED",
-		}) ||
-		len(marketRes.MatchesSummary) != 1 ||
-		marketRes.MatchesSummary[0] != (domain.MatchSummary{
-			MakerOrderID: 2, Price: testPrice(t, "11000"), Size: testQty(t, "2"),
-		}) {
-		t.Fatalf("restored market idempotency metadata mismatch: %+v", marketRes)
-	}
-	cancelRes, _ := state.LookupIdempotency("client-c", domain.ScopeCancel, "cancel-key")
-	if cancelRes.ExecutionStatus != domain.IdempotencySucceeded || cancelRes.OrderID != 2 ||
-		cancelRes.WALSequence != 4 || cancelRes.CommandSequence != 4 ||
-		cancelRes.EventSequenceStart != 9 || cancelRes.EventSequenceEnd != 9 ||
-		cancelRes.RequestHash == ([32]byte{}) || len(cancelRes.MatchesSummary) != 0 ||
-		cancelRes.OriginalResponseSummary != (domain.ResponseSummary{
-			HTTPStatus: 200, Outcome: "CANCELED", Message: "order cancelled",
-		}) {
-		t.Fatalf("restored cancel idempotency metadata mismatch: %+v", cancelRes)
-	}
-	if len(state.Trades) != 1 {
-		t.Fatalf("restored trade count = %d want 1", len(state.Trades))
+	if records := strictWALRecords(t, path, cfg); len(records) != 14 {
+		t.Fatalf("WAL records = %d, want 14", len(records))
 	}
 
-	rawBefore := readRawWALRecords(t, path)
-	stateBefore := testSnapshot(t, eng)
-
-	replayLimit := testSubmit(t, eng, limitCmd)
-	if !replayLimit.IdempotentReplay || replayLimit.OrderID != 1 ||
-		replayLimit.CommandSequence != 1 || replayLimit.WALSequence != 1 ||
-		replayLimit.EventSequenceStart != 1 || replayLimit.EventSequenceEnd != 2 {
-		t.Fatalf("unexpected limit replay: %+v", replayLimit)
+	eng2 := openEngineAt(t, path, cfg)
+	after := eng2.StateSnapshot()
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("state after restart differs from state before close")
 	}
-	replayMarket := testSubmit(t, eng, marketCmd)
-	if !replayMarket.IdempotentReplay || replayMarket.OrderID != 3 ||
-		!reflect.DeepEqual(replayMarket.Matches, firstMarket.Matches) ||
-		replayMarket.CommandSequence != firstMarket.CommandSequence ||
-		replayMarket.WALSequence != firstMarket.WALSequence ||
-		replayMarket.EventSequenceStart != firstMarket.EventSequenceStart ||
-		replayMarket.EventSequenceEnd != firstMarket.EventSequenceEnd {
-		t.Fatalf("unexpected market replay: first=%+v replay=%+v", firstMarket, replayMarket)
+	if len(after.Orders) != 3 || len(after.Trades) != 1 || len(after.Reservations) != 3 {
+		t.Fatalf("unexpected restored counts: orders=%d trades=%d reservations=%d",
+			len(after.Orders), len(after.Trades), len(after.Reservations))
 	}
-	replayCancel := testSubmit(t, eng, cancelCmd)
-	if !replayCancel.IdempotentReplay || replayCancel.OrderID != 2 ||
-		replayCancel.CommandSequence != firstCancel.CommandSequence ||
-		replayCancel.WALSequence != firstCancel.WALSequence ||
-		replayCancel.EventSequenceStart != firstCancel.EventSequenceStart ||
-		replayCancel.EventSequenceEnd != firstCancel.EventSequenceEnd {
-		t.Fatalf("unexpected cancel replay: first=%+v replay=%+v", firstCancel, replayCancel)
+	if after.Cursors.LastAppliedWALSequence != 14 {
+		t.Fatalf("restored WAL cursor = %d, want 14", after.Cursors.LastAppliedWALSequence)
 	}
-
-	conflictLimit := testWithIdem(testLimitCmd(true, "10001", "10"), "limit-key", "client-a")
-	if _, err := eng.Submit(context.Background(), conflictLimit); !errors.Is(err, ErrIdempotencyConflict) {
-		t.Fatalf("conflict limit error = %v, want %v", err, ErrIdempotencyConflict)
-	}
-	conflictMarket := testWithIdem(testMarketCmd(true, "3"), "market-key", "client-m")
-	if _, err := eng.Submit(context.Background(), conflictMarket); !errors.Is(err, ErrIdempotencyConflict) {
-		t.Fatalf("conflict market error = %v, want %v", err, ErrIdempotencyConflict)
-	}
-	conflictCancel := testWithIdem(testCancelCmd(3), "cancel-key", "client-c")
-	if _, err := eng.Submit(context.Background(), conflictCancel); !errors.Is(err, ErrIdempotencyConflict) {
-		t.Fatalf("conflict cancel error = %v, want %v", err, ErrIdempotencyConflict)
-	}
-
-	if after := testSnapshot(t, eng); !reflect.DeepEqual(stateBefore, after) {
-		t.Fatal("idempotent replay or conflict mutated state")
-	}
-	if after := testSnapshot(t, eng); len(after.Trades) != 1 {
-		t.Fatalf("idempotent retry produced extra trades: %d", len(after.Trades))
-	}
-	if after := readRawWALRecords(t, path); !reflect.DeepEqual(rawBefore, after) {
-		t.Fatal("idempotent replay or conflict appended WAL records")
+	reply := submitCommand(t, eng2, Command{Type: CmdGetBook, GetBook: &GetBookArgs{Market: MarketETH}})
+	if reply.Book == nil || len(reply.Book.Bids) != 1 || len(reply.Book.Asks) != 1 {
+		t.Fatalf("unexpected restored book: %+v", reply.Book)
 	}
 }
 
-func TestOpenEngineRejectsCorruptedWALAndReleasesLock(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func([]byte)
-		want   error
-	}{
-		{"magic", func(b []byte) { b[0] = 'X' }, wal.ErrInvalidMagic},
-		{"crc32", func(b []byte) { b[len(b)-1] ^= 0xff }, wal.ErrCRCMismatch},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := testWALPath(t)
-			eng := openTestEngine(t, path)
-			testSubmit(t, eng, testLimitCmd(true, "10000", "1"))
-			closeTestEngine(t, eng)
+func TestStage36RestartRestoresIdempotencyReplayAndConflict(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	path := filepath.Join(t.TempDir(), "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	bootstrapTrading(t, eng)
+	cmd := limitOrderCommand(2, "persist-cid", "persist-key", true, 1_000_000, 100)
+	first := submitCommand(t, eng, cmd)
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
 
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read WAL: %v", err)
-			}
-			corrupted := append([]byte(nil), raw...)
-			tc.mutate(corrupted)
-			if err := os.WriteFile(path, corrupted, 0o600); err != nil {
-				t.Fatalf("write corrupted WAL: %v", err)
-			}
+	eng2 := openEngineAt(t, path, cfg)
+	replay := submitCommand(t, eng2, cmd)
+	if !replay.IdempotentReplay || replay.OrderID != first.OrderID || replay.WALSequence != first.WALSequence {
+		t.Fatalf("unexpected replay after restart: first=%+v replay=%+v", first, replay)
+	}
+	before := eng2.StateSnapshot()
+	conflict := limitOrderCommand(2, "persist-cid", "persist-key", true, 1_010_000, 100)
+	if _, err := submitCommandRaw(t, eng2, conflict); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("conflict after restart error = %v, want ErrIdempotencyConflict", err)
+	}
+	if !reflect.DeepEqual(before, eng2.StateSnapshot()) {
+		t.Fatal("conflict after restart changed state")
+	}
+	if err := eng2.CloseWithError(); err != nil {
+		t.Fatalf("close restarted engine: %v", err)
+	}
+	if records := strictWALRecords(t, path, cfg); len(records) != 12 {
+		t.Fatalf("WAL records after restart replay/conflict = %d, want 12", len(records))
+	}
+}
 
-			eng2, err := OpenEngine(path)
-			if err == nil {
-				closeTestEngine(t, eng2)
-				t.Fatal("OpenEngine succeeded on corrupted WAL")
-			}
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("OpenEngine error = %v, want %v", err, tc.want)
-			}
-			after, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read WAL after failed open: %v", err)
-			}
-			if !bytes.Equal(after, corrupted) {
-				t.Fatal("failed OpenEngine modified corrupted WAL")
-			}
-			w, walErr := wal.Open(path)
-			if w != nil {
-				_ = w.Close()
-			}
-			if !errors.Is(walErr, tc.want) {
-				t.Fatalf("WAL lock not released after startup failure: %v", walErr)
-			}
+func TestStage36OpenEngineRejectsCorruptedWALAndReleasesLock(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	bootstrapTrading(t, eng)
+	submitCommand(t, eng, limitOrderCommand(2, "corrupt-cid", "corrupt-key", true, 1_000_000, 100))
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read WAL: %v", err)
+	}
+	corrupted := append([]byte(nil), raw...)
+	corrupted[len(corrupted)-1] ^= 0xff
+	if err := os.WriteFile(path, corrupted, 0o600); err != nil {
+		t.Fatalf("write corrupted WAL: %v", err)
+	}
+	beforeHash := fileDigest(t, path)
+	beforeEntries := dirEntryNames(t, dir)
+
+	if _, err := OpenEngineWithConfig(path, cfg); !errors.Is(err, wal.ErrCorruptWAL) || !errors.Is(err, wal.ErrCRCMismatch) {
+		t.Fatalf("OpenEngine corrupted error = %v, want ErrCorruptWAL/ErrCRCMismatch", err)
+	}
+	if afterHash := fileDigest(t, path); afterHash != beforeHash {
+		t.Fatal("corrupted WAL bytes were modified")
+	}
+	if afterEntries := dirEntryNames(t, dir); !reflect.DeepEqual(beforeEntries, afterEntries) {
+		t.Fatalf("directory entries changed: %v -> %v", beforeEntries, afterEntries)
+	}
+	// Startup failure must release the data fd lock: a strict open observes the
+	// same corruption error, not ErrLocked.
+	if _, err := wal.OpenStrict(path); !errors.Is(err, wal.ErrCRCMismatch) || errors.Is(err, wal.ErrLocked) {
+		t.Fatalf("OpenStrict after failed startup = %v, want CRC error without lock", err)
+	}
+}
+
+func TestStage36OpenEngineRejectsTruncatedWALTailNoTruncate(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	bootstrapTrading(t, eng)
+	submitCommand(t, eng, limitOrderCommand(2, "trunc-cid", "trunc-key", true, 1_000_000, 100))
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read WAL: %v", err)
+	}
+	truncated := append([]byte(nil), raw[:len(raw)-10]...)
+	if err := os.WriteFile(path, truncated, 0o600); err != nil {
+		t.Fatalf("write truncated WAL: %v", err)
+	}
+	beforeHash := fileDigest(t, path)
+	beforeSize := len(truncated)
+	if _, err := OpenEngineWithConfig(path, cfg); !errors.Is(err, wal.ErrCorruptWAL) || !errors.Is(err, wal.ErrTruncatedRecord) {
+		t.Fatalf("OpenEngine truncated error = %v, want ErrCorruptWAL/ErrTruncatedRecord", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read WAL after failure: %v", err)
+	}
+	if len(after) != beforeSize || fileDigest(t, path) != beforeHash {
+		t.Fatal("truncated WAL was modified/truncated on startup failure")
+	}
+}
+
+func TestStage36OpenEngineSingleInstanceLock(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	path := filepath.Join(t.TempDir(), "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	if _, err := OpenEngineWithConfig(path, cfg); !errors.Is(err, wal.ErrLocked) {
+		t.Fatalf("second open error = %v, want ErrLocked", err)
+	}
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
+	eng2 := openEngineAt(t, path, cfg)
+	if _, ok := eng2.MarketBindingFor(MarketETH); !ok || !reflect.DeepEqual(mustBinding(t, eng2), cfg.Markets[0]) {
+		t.Fatal("binding mismatch after reopen")
+	}
+}
+
+func mustBinding(t *testing.T, eng *Engine) ledger.MarketBinding {
+	t.Helper()
+	b, ok := eng.MarketBindingFor(MarketETH)
+	if !ok {
+		t.Fatal("ETH binding missing")
+	}
+	return b
+}
+
+func TestStage36OpenEngineRejectsUnexpectedDirEntry(t *testing.T) {
+	dir := t.TempDir()
+	unexpected := filepath.Join(dir, "legacy.dat")
+	if err := os.WriteFile(unexpected, []byte("legacy"), 0o600); err != nil {
+		t.Fatalf("write unexpected entry: %v", err)
+	}
+	beforeEntries := dirEntryNames(t, dir)
+	beforeHash := fileDigest(t, unexpected)
+	path := filepath.Join(dir, "wal.log")
+	if _, err := OpenEngineWithConfig(path, defaultTestEngineConfig()); !errors.Is(err, wal.ErrUnexpectedDataDirEntry) {
+		t.Fatalf("OpenEngine error = %v, want ErrUnexpectedDataDirEntry", err)
+	}
+	if afterEntries := dirEntryNames(t, dir); !reflect.DeepEqual(beforeEntries, afterEntries) {
+		t.Fatalf("directory entries changed: %v -> %v", beforeEntries, afterEntries)
+	}
+	if fileDigest(t, unexpected) != beforeHash {
+		t.Fatal("unexpected entry was modified")
+	}
+}
+
+type failingCloseWAL struct {
+	closeErr error
+}
+
+func (f *failingCloseWAL) AppendExpected(uint64, wal.EventBatch) (uint64, error) {
+	return 0, errors.New("not implemented")
+}
+func (f *failingCloseWAL) NextSequence() (uint64, error) { return 1, nil }
+func (f *failingCloseWAL) LastWALSequence() uint64       { return 0 }
+func (f *failingCloseWAL) ReadAllRecords() ([]wal.Record, error) {
+	return nil, nil
+}
+func (f *failingCloseWAL) Close() error { return f.closeErr }
+
+type readErrorWAL struct {
+	closeErr      error
+	closeCalled   bool
+	cleanupCalled bool
+}
+
+func (r *readErrorWAL) AppendExpected(uint64, wal.EventBatch) (uint64, error) {
+	return 0, errors.New("not implemented")
+}
+func (r *readErrorWAL) NextSequence() (uint64, error) { return 1, nil }
+func (r *readErrorWAL) LastWALSequence() uint64       { return 0 }
+func (r *readErrorWAL) ReadAllRecords() ([]wal.Record, error) {
+	return nil, errors.New("injected read error")
+}
+func (r *readErrorWAL) Close() error {
+	r.closeCalled = true
+	return r.closeErr
+}
+
+func TestStage36StartupFailureClosesWALOnReadError(t *testing.T) {
+	handle := &readErrorWAL{closeErr: errors.New("injected close error")}
+	cleanupCalled := false
+	_, err := newEngineFromWAL(handle, defaultTestEngineConfig(),
+		filepath.Join(t.TempDir(), "wal.log.snapshot"), nil, func() error {
+			cleanupCalled = true
+			return nil
 		})
-	}
-}
-
-func TestOpenEngineRejectsSequenceGapAndReplayFailure(t *testing.T) {
-	t.Run("wal_sequence_gap", func(t *testing.T) {
-		path := testWALPath(t)
-		eng := openTestEngine(t, path)
-		testSubmit(t, eng, testLimitCmd(true, "10000", "1"))
-		testSubmit(t, eng, testLimitCmd(true, "10001", "1"))
-		closeTestEngine(t, eng)
-
-		mutateRawRecord(t, path, 1, func(header, payload []byte) ([]byte, []byte) {
-			binary.BigEndian.PutUint64(header[8:16], 3)
-			payload = replacePayloadField(t, payload, `"walSequence":2`, `"walSequence":3`)
-			return header, payload
-		})
-
-		eng2, err := OpenEngine(path)
-		if err == nil {
-			closeTestEngine(t, eng2)
-			t.Fatal("OpenEngine succeeded on WAL sequence gap")
-		}
-		if !errors.Is(err, wal.ErrSequenceGap) {
-			t.Fatalf("OpenEngine error = %v, want %v", err, wal.ErrSequenceGap)
-		}
-		if eng2 != nil {
-			t.Fatal("engine must not be ready after sequence gap")
-		}
-		w, walErr := wal.Open(path)
-		if w != nil {
-			_ = w.Close()
-		}
-		if !errors.Is(walErr, wal.ErrSequenceGap) {
-			t.Fatalf("lock not released after sequence gap failure: %v", walErr)
-		}
-	})
-
-	t.Run("replay_apply_failure", func(t *testing.T) {
-		path := testWALPath(t)
-		eng := openTestEngine(t, path)
-		testSubmit(t, eng, testLimitCmd(true, "10000", "1"))
-		testSubmit(t, eng, testLimitCmd(true, "10001", "1"))
-		testSubmit(t, eng, testLimitCmd(true, "10002", "1"))
-		closeTestEngine(t, eng)
-
-		// Corrupt the middle record's command sequence while keeping WAL frame,
-		// CRC, header/payload WALSequence and WAL sequence continuity structurally valid.
-		mutateRawRecord(t, path, 1, func(header, payload []byte) ([]byte, []byte) {
-			payload = replacePayloadField(t, payload, `"commandSequence":2`, `"commandSequence":5`)
-			return header, payload
-		})
-
-		eng2, err := OpenEngine(path)
-		if err == nil {
-			closeTestEngine(t, eng2)
-			t.Fatal("OpenEngine succeeded despite replay ApplyBatch failure")
-		}
-		if eng2 != nil {
-			t.Fatal("engine must not be ready when replay ApplyBatch fails")
-		}
-		if !errors.Is(err, ErrInternalState) || !errors.Is(err, domain.ErrInvalidSequence) {
-			t.Fatalf("OpenEngine error = %v, want internal replay failure wrapping %v", err, domain.ErrInvalidSequence)
-		}
-		w, walErr := wal.Open(path)
-		if walErr != nil {
-			t.Fatalf("WAL lock not released after replay failure: %v", walErr)
-		}
-		batches, err := w.ReadAll()
-		if err != nil || len(batches) != 3 {
-			_ = w.Close()
-			t.Fatalf("expected structurally valid WAL (3 records), batches=%d err=%v", len(batches), err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatalf("close WAL: %v", err)
-		}
-	})
-}
-
-func TestOpenEngineSingleInstanceLock(t *testing.T) {
-	path := testWALPath(t)
-	eng1 := openTestEngine(t, path)
-	eng2, err := OpenEngine(path)
 	if err == nil {
-		closeTestEngine(t, eng2)
-		t.Fatal("second OpenEngine succeeded while first held lock")
+		t.Fatal("newEngineFromWAL unexpectedly succeeded")
 	}
-	if !errors.Is(err, wal.ErrLocked) {
-		t.Fatalf("second OpenEngine error = %v, want %v", err, wal.ErrLocked)
+	if !handle.closeCalled || !cleanupCalled {
+		t.Fatalf("startup failure cleanup incomplete: close=%v cleanup=%v", handle.closeCalled, cleanupCalled)
 	}
-	closeTestEngine(t, eng1)
-	eng3 := openTestEngine(t, path)
-	closeTestEngine(t, eng3)
+	if !errors.Is(err, handle.closeErr) {
+		t.Fatalf("startup failure did not join close error: %v", err)
+	}
 }
 
-func TestCloseWithErrorPropagatesWALCloseError(t *testing.T) {
-	path := testWALPath(t)
-	eng := openTestEngine(t, path)
-	testSubmit(t, eng, testLimitCmd(true, "10000", "1"))
-
-	injected := errors.New("injected WAL close failure")
-	base := eng.wal
-	eng.wal = &faultWAL{
-		walHandle: base,
-		closeFn:   func() error { return injected },
-	}
-	err := eng.CloseWithError()
-	if !errors.Is(err, injected) {
-		t.Fatalf("CloseWithError = %v, want %v", err, injected)
-	}
-	if err2 := eng.CloseWithError(); !errors.Is(err2, injected) {
-		t.Fatalf("second CloseWithError = %v, want %v", err2, injected)
-	}
-	// The underlying WAL must still have been closed and its lock released.
-	w, err := wal.Open(path)
+func TestStage36CloseWithErrorPropagatesWALCloseError(t *testing.T) {
+	closeErr := errors.New("injected close error")
+	eng, err := newEngineFromWAL(&failingCloseWAL{closeErr: closeErr}, defaultTestEngineConfig(),
+		filepath.Join(t.TempDir(), "wal.log.snapshot"), nil, nil)
 	if err != nil {
-		t.Fatalf("WAL lock not released after CloseWithError: %v", err)
+		t.Fatalf("newEngineFromWAL: %v", err)
 	}
-	batches, err := w.ReadAll()
-	if err != nil || len(batches) != 1 {
-		_ = w.Close()
-		t.Fatalf("WAL recover after close error: batches=%d err=%v", len(batches), err)
+	if err := eng.CloseWithError(); !errors.Is(err, closeErr) {
+		t.Fatalf("CloseWithError = %v, want wrapped close error", err)
 	}
-	if err := w.Close(); err != nil {
-		t.Fatalf("close WAL: %v", err)
+}
+
+// TestStage36FZ02IdempotencySurvivesSnapshotReplayRestart verifies FZ-02 that
+// the permanent IdempotencyIndex survives Snapshot save/load, incremental WAL
+// replay after Snapshot, Full Replay without Snapshot, and engine restart with
+// deep equality; replays of order and management commands return the original
+// persisted result without adding WAL records, conflicting hashes are rejected
+// without overwriting or resurrecting records.
+func TestStage36FZ02IdempotencySurvivesSnapshotReplayRestart(t *testing.T) {
+	cfg := defaultTestEngineConfig()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "wal.log")
+	eng := openEngineAt(t, path, cfg)
+	bootstrapTrading(t, eng)
+
+	orderCmd := limitOrderCommand(2, "fz02-order", "fz02-order-key", true, 1_000_000, 100)
+	orderReply := submitCommand(t, eng, orderCmd)
+	creditCmd := Command{
+		Type:            CmdSimulatedCredit,
+		SimulatedCredit: &SimulatedCreditArgs{AccountID: 2, AssetID: "USDT", Amount: 5000},
+		IdempotencyKey:  "fz02-credit-key", ClientID: "client-test", RequestID: "req-fz02-credit-key",
+	}
+	creditReply := submitCommand(t, eng, creditCmd)
+
+	if err := eng.SaveSnapshot(); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+	snapshotState := eng.StateSnapshot()
+	if len(snapshotState.IdempotencyIndex) != 13 {
+		t.Fatalf("snapshot idempotency entries = %d, want 13", len(snapshotState.IdempotencyIndex))
+	}
+
+	afterCmd := limitOrderCommand(3, "fz02-after", "fz02-after-key", false, 1_100_000, 200)
+	afterReply := submitCommand(t, eng, afterCmd)
+	finalState := eng.StateSnapshot()
+	if err := eng.CloseWithError(); err != nil {
+		t.Fatalf("CloseWithError: %v", err)
+	}
+
+	loadedSnap, err := ledger.LoadSnapshotFile(SnapshotPathForWAL(path), cfg.Markets, cfg.MaxIdempotencyEntries)
+	if err != nil {
+		t.Fatalf("LoadSnapshotFile: %v", err)
+	}
+	if !reflect.DeepEqual(loadedSnap.IdempotencyIndex, snapshotState.IdempotencyIndex) {
+		t.Fatal("snapshot-loaded IdempotencyIndex differs from saved state")
+	}
+
+	dirFull := t.TempDir()
+	copyDirFiles(t, dir, dirFull, map[string]bool{filepath.Base(SnapshotPathForWAL(path)): true})
+	pathFull := filepath.Join(dirFull, "wal.log")
+	if _, err := os.Stat(SnapshotPathForWAL(pathFull)); !os.IsNotExist(err) {
+		t.Fatalf("full replay copy unexpectedly has snapshot: %v", err)
+	}
+
+	recordsBefore := strictWALRecords(t, path, cfg)
+	if len(recordsBefore) != 14 {
+		t.Fatalf("WAL records = %d, want 14 (11 bootstrap + 3 commands)", len(recordsBefore))
+	}
+	if len(finalState.IdempotencyIndex) != len(recordsBefore) {
+		t.Fatalf("index entries = %d, want %d", len(finalState.IdempotencyIndex), len(recordsBefore))
+	}
+
+	engInc := openEngineAt(t, path, cfg)
+	incState := engInc.StateSnapshot()
+	if !reflect.DeepEqual(incState, finalState) {
+		t.Fatal("Snapshot+Incremental state differs from pre-close state")
+	}
+	if !reflect.DeepEqual(incState.IdempotencyIndex, finalState.IdempotencyIndex) {
+		t.Fatal("Snapshot+Incremental index differs from pre-close index")
+	}
+	for key, record := range incState.IdempotencyIndex {
+		if record.Result.ExpiresAt != nil || record.Result.RetentionPolicy != wal.RetentionPolicyPermanent {
+			t.Fatalf("key %+v is not permanent: %+v", key, record.Result)
+		}
+		if record.RequestHash != record.Result.RequestHash {
+			t.Fatalf("key %+v hash mismatch", key)
+		}
+	}
+
+	type replayCheck struct {
+		name   string
+		cmd    Command
+		reply  Reply
+		scope  wal.CommandType
+		status wal.ResultKind
+	}
+	checks := []replayCheck{
+		{"order", orderCmd, orderReply, wal.CommandPlaceLimit, wal.ResultOrder},
+		{"management_credit", creditCmd, creditReply, wal.CommandSimulatedCredit, wal.ResultCreditApplied},
+		{"order_after_snapshot", afterCmd, afterReply, wal.CommandPlaceLimit, wal.ResultOrder},
+	}
+	for _, check := range checks {
+		t.Run("replay_"+check.name, func(t *testing.T) {
+			replay := submitCommand(t, engInc, check.cmd)
+			if !replay.IdempotentReplay {
+				t.Fatalf("expected IdempotentReplay=true: %+v", replay)
+			}
+			if replay.WALSequence != check.reply.WALSequence ||
+				replay.CommandSequence != check.reply.CommandSequence ||
+				replay.EventSequenceStart != check.reply.EventSequenceStart ||
+				replay.EventSequenceEnd != check.reply.EventSequenceEnd ||
+				replay.OrderID != check.reply.OrderID {
+				t.Fatalf("replay fields differ: original=%+v replay=%+v", check.reply, replay)
+			}
+			if replay.OriginalResponseSummary == nil || *replay.OriginalResponseSummary != *check.reply.OriginalResponseSummary {
+				t.Fatalf("replay response summary differs: %+v", replay.OriginalResponseSummary)
+			}
+			if !reflect.DeepEqual(replay.ManagementResult, check.reply.ManagementResult) {
+				t.Fatalf("replay ManagementResult differs: original=%+v replay=%+v", check.reply.ManagementResult, replay.ManagementResult)
+			}
+			if !reflect.DeepEqual(replay.MatchesSummary, check.reply.MatchesSummary) {
+				t.Fatalf("replay MatchesSummary differs: original=%+v replay=%+v", check.reply.MatchesSummary, replay.MatchesSummary)
+			}
+			key := ledger.IdempotencyKey{ClientID: check.cmd.ClientID, Scope: check.scope, Key: check.cmd.IdempotencyKey}
+			record, ok := engInc.StateSnapshot().IdempotencyIndex[key]
+			if !ok || record.Result.ResultKind != check.status {
+				t.Fatalf("replayed record missing or wrong kind: %+v ok=%v", record, ok)
+			}
+		})
+	}
+
+	beforeConflict := engInc.StateSnapshot()
+	conflictCmd := limitOrderCommand(2, "fz02-order", "fz02-order-key", true, 1_000_001, 100)
+	if _, err := submitCommandRaw(t, engInc, conflictCmd); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("conflict error = %v, want ErrIdempotencyConflict", err)
+	}
+	afterConflict := engInc.StateSnapshot()
+	if !reflect.DeepEqual(beforeConflict.IdempotencyIndex, afterConflict.IdempotencyIndex) {
+		t.Fatal("conflict overwrote or resurrected idempotency index")
+	}
+	replayAfterConflict := submitCommand(t, engInc, orderCmd)
+	if !replayAfterConflict.IdempotentReplay || replayAfterConflict.WALSequence != orderReply.WALSequence {
+		t.Fatalf("original key replay changed after conflict: %+v", replayAfterConflict)
+	}
+	if err := engInc.CloseWithError(); err != nil {
+		t.Fatalf("close incremental engine: %v", err)
+	}
+	if recordsAfter := strictWALRecords(t, path, cfg); len(recordsAfter) != len(recordsBefore) {
+		t.Fatalf("replay/conflict wrote WAL: before=%d after=%d", len(recordsBefore), len(recordsAfter))
+	}
+
+	engFull := openEngineAt(t, pathFull, cfg)
+	fullState := engFull.StateSnapshot()
+	if !reflect.DeepEqual(fullState, incState) {
+		t.Fatal("Full Replay state differs from Snapshot+Incremental state")
+	}
+	if !reflect.DeepEqual(fullState.IdempotencyIndex, incState.IdempotencyIndex) {
+		t.Fatal("Full Replay IdempotencyIndex differs from Snapshot+Incremental index")
+	}
+	fullReplay := submitCommand(t, engFull, creditCmd)
+	if !fullReplay.IdempotentReplay || fullReplay.WALSequence != creditReply.WALSequence ||
+		!reflect.DeepEqual(fullReplay.ManagementResult, creditReply.ManagementResult) {
+		t.Fatalf("full replay command replay mismatch: %+v", fullReplay)
+	}
+	if err := engFull.CloseWithError(); err != nil {
+		t.Fatalf("close full replay engine: %v", err)
+	}
+	if recordsFull := strictWALRecords(t, pathFull, cfg); len(recordsFull) != len(recordsBefore) {
+		t.Fatalf("full replay wrote WAL: before=%d after=%d", len(recordsBefore), len(recordsFull))
 	}
 }

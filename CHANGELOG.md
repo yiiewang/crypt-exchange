@@ -5,6 +5,15 @@
 ## [Unreleased]
 
 ### Added
+- `ledger.ApplyBatch` 正式接入 Stage 3.6 游标与幂等状态：强制校验 `requestId`/`idempotencyKey`/`clientId`/`RequestHash` 字段与字符集、`Scope == CommandType`、`ResultKind`/Result Union/ManagementResult 与事件 payload 逐项一致、ResponseSummary 精确映射（成功 `200/OK`，OrderRejected `400/REJECTED/INSUFFICIENT_LIQUIDITY`）；校验 WAL/Command/首事件序列接续游标、各类别 ID 从 `Next*ID` 连续分配并推进 `Cursors`（含溢出拒绝）、静态游标不变量（`Cursors.ValidateState`）、`IdempotencyIndex` 新 Key 唯一与 `MaxIdempotencyEntries` 上限（`ErrResourceLimit`）；Apply 结束时将完整 `IdempotencyRecord` 随 Candidate 原子写入 Index；恢复 `SIMULATED_CREDIT` 的 `SourceID == CreditID` 校验。
+- `matching.PlanLimit`/`PlanMarket`/`PlanCancel` 接入真实幂等元数据：`PlaceInput`/`CancelInput` 新增 `ClientID`、`IdempotencyKey`、`RequestHash`，缺省时按规范 `RequestHash` 函数计算；删除伪造 `plan-%d` Key 与零 Hash，按命令生成确定性 `IdempotencyResult`（含非 nil `matchesSummary` 与 Rejected Summary）；`CANCEL` 强制 `AccountID != 0` 且必须匹配订单账户。
+- 新增 `ledger/batch_validation_test.go` 覆盖游标连续性/推进、幂等索引持久化与容量上限、重复 Key 拒绝、Result/字段校验与 `SourceID == CreditID`。
+- 补齐 `ledger` Genesis 与配置一致性：`StateStore.MaxIdempotencyEntries`（默认上限与 `NewGenesisState(markets[, maxIdempotencyEntries])` 可变参数入口）、`Control.ConfigHash` 必须等于 `MarketsConfigHash(Markets)`、`FundsModePrepared`/`FundsTradingActivated` 强制校验 `configHash` 与 Genesis 一致且不再覆盖控制哈希、MarketBinding 结构校验与运行时资产校验拆分（Genesis 空资产状态可通过不变量）。
+- 新增 `ledger/snapshot.go` CXS3 全量 Snapshot：16 字节头（`CXS3`/version=1/recordType=1/flags=0/长度/CRC32）、64 MiB payload 上限、严格 Token 级 JSON 解码（拒绝未知字段、重复 key、缺失字段、浮点/越界整数、尾随 token、非 `[]` 空集合）、全量 ledger 状态（Accounts/Assets/Balances/SystemBalances/Journals/Postings/JournalSources/Credits/Reservations/Entries/Sources/Orders/Trades/Settlement/Orderbooks/IdempotencyIndex/Control/Cursors/Genesis Markets）确定性排序编解码、期望 Genesis 配置与 `maxIdempotencyEntries` 一致性校验、旧 `CXSN` 明确拒绝，以及同目录临时文件 + fsync + rename + 目录 fsync 的原子 `SaveSnapshotFile`/`LoadSnapshotFile`。
+- 新增 `ledger/snapshot_test.go`：CXS3 往返与确定性、旧格式/CRC/长度/未知字段/重复 key/尾随 token/浮点/空数组/配置不一致/零 Snapshot 游标拒绝、原子文件保存加载、Genesis 不变量与 FundsMode `configHash` 校验测试。
+- 新增 Stage 3.6 基础能力：WAL 严格打开入口 `wal.OpenStrict`（目录只读预检、旧格式/未知目录条目拒绝、同 fd 排他锁与严格扫描、残尾不截断、错误分类 `ErrLegacyWALFormat`/`ErrUnsupportedWALFormat`/`ErrCorruptWAL`/`ErrLegacySnapshotFormat`/`ErrUnsupportedSnapshotFormat`/`ErrUnexpectedDataDirEntry`），并支持在同一 fd/锁上继续追加写入。
+- 严格 Codec 补充幂等标识字段约束：`requestId`/`idempotencyKey` 1–128 字节、`clientId` 1–64 字节、`key` 1–128 字节，均仅允许 ASCII 可见字符 `0x21..0x7E`，编码与解码路径同步校验；各事件 payload 的 `requestId` 同受约束。
+- 新增 `ledger` Stage 3.6 基础结构：`Cursors`（含 `NextCreditID`、Genesis 初始化、静态游标不变量与推进校验）、`IdempotencyKey`/`IdempotencyRecord` 与规范 `RequestHash` 计算（10 种命令、长度前缀 canonical 编码与 §4.3 固定测试向量）、`MarketsConfigHash` 与 `NewGenesisState`（不可变 Genesis Markets、空 Orderbooks、`Control.ConfigHash` 初始化），并为 `StateStore.Clone` 补齐 Cursors/IdempotencyIndex 嵌套指针深拷贝。
 - 新增阶段 2.3.5 StateStore Snapshot：`Engine.SaveSnapshot()` 显式保存不可变已发布 StateStore（含 Snapshot/Schema 版本、全部游标、订单、成交、市场配置与订单簿档位、幂等索引及原始响应/MatchesSummary/RequestHash/过期元数据）。
 - 新增 Snapshot 文件格式 v1（Magic `"CXSN"` + 16B 头 + CRC32 + 长度上限 64 MiB payload）与原子保存（同目录临时文件 → 完整写入 → fsync → close → rename → 父目录 fsync，失败清理临时文件并保留旧 Snapshot）；Snapshot 损坏/版本不兼容/长度异常启动明确失败，不静默回退空状态。
 - 新增 WAL `ReadFrom(startSeq)`：在保持 WAL 帧格式与历史 WAL 完整校验的前提下返回 `WALSequence >= startSeq` 的记录；Engine 启动加载 Snapshot 后从 `LastAppliedWALSequence+1` 顺序 Replay 剩余 WAL 并验证游标/不变量，Snapshot 缺失时全量 Replay。
@@ -27,6 +36,12 @@
 - `main.go` 的启动流程改为先打开并重放 WAL，再注册路由并启动 HTTP 服务；退出时先优雅关闭 HTTP 服务，再关闭 Engine 与 WAL 并返回/记录关闭错误。
 - `main.go` 的 HTTP Handler 改为仅解析/校验参数并向引擎提交命令，不再直接访问 `Orderbook`、`Orders`、`Asks()`、`Bids()`、`PlaceLimitOrder`、`PlaceMarketOrder`、`CancelOrder`。
 - 命令 `Reply` 通道使用容量 1 的缓冲 Channel，引擎投递回复为非阻塞发送；客户端断开连接不会取消已入队命令，也不会阻塞引擎。
+
+### Removed
+- 移除 Stage 3.4 两事件 Reservation 兼容 Apply 分支（`applyReservationBatch`/`isLegacyReservationBatch` 等），旧形态 Batch 一律拒绝；旧 Reservation 测试更新为拒绝用例与来源键单测。
+- 删除未被任何包引用的遗留 `orderbook` 包及其测试（旧撮合演示实现残留，含无意义 `TODO` 占位）。
+- 移除 `ledger/requestHashBuilder.sumTo` 未使用辅助方法与 `Makefile` 中 `api.example.com` 占位 `curl` 目标。
+- 清理 `AGENTS.md`、`docs/IMPLEMENTATION_STATUS.md`、`docs/STAGE3_6_IMPLEMENTATION_SPEC.md` 中「Stage 3.6 尚无实现/无代码」等与当前工作区矛盾的陈旧表述，统一为进行中状态。
 
 ### Fixed
 - 修复未知 market 下单/查询导致 nil 指针 panic 的问题，统一返回 `400 {"msg":"market not found"}`。

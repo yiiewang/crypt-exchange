@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/cloakscn/crypto-exchange/domain"
 )
 
 // On-disk frame format v1:
@@ -37,6 +35,15 @@ const (
 	HeaderSize                 = 32
 	MaxPayloadLength           = 1 << 20 // 1 MiB
 )
+
+// MaxClientOrderIDLength is the maximum byte length of a clientOrderId.
+const MaxClientOrderIDLength = 64
+
+// ValidClientOrderID reports whether value is 1..64 bytes of visible ASCII
+// (0x21..0x7E), matching the Stage 3.6 clientOrderId contract.
+func ValidClientOrderID(value string) bool {
+	return validVisibleASCII(value, MaxClientOrderIDLength)
+}
 
 var (
 	ErrDuplicateJSONField = errors.New("wal: duplicate JSON field")
@@ -138,17 +145,6 @@ func validatePartialHeader(prefix []byte) error {
 		}
 	}
 	return nil
-}
-
-type payloadBatch struct {
-	WALSequence       uint64                    `json:"walSequence"`
-	CommandSequence   uint64                    `json:"commandSequence"`
-	CommandType       string                    `json:"commandType"`
-	RequestID         string                    `json:"requestId"`
-	IdempotencyKey    string                    `json:"idempotencyKey"`
-	Events            []payloadEvent            `json:"events"`
-	CreatedAt         int64                     `json:"createdAt"`
-	IdempotencyResult *domain.IdempotencyResult `json:"idempotencyResult"`
 }
 
 func decodeStrictObject(data []byte, allowed ...string) (map[string]json.RawMessage, error) {
@@ -532,15 +528,15 @@ func decodeStrictEventBatch(payload []byte) (EventBatch, error) {
 	if err != nil {
 		return EventBatch{}, fmt.Errorf("requestId: %w", err)
 	}
-	if requestID == "" {
-		return EventBatch{}, fmt.Errorf("%w: requestId empty", ErrInvalidPayload)
+	if !validVisibleASCII(requestID, 128) {
+		return EventBatch{}, fmt.Errorf("%w: requestId invalid", ErrInvalidPayload)
 	}
 	idempotencyKey, err := decodeStrictString(fields["idempotencyKey"])
 	if err != nil {
 		return EventBatch{}, fmt.Errorf("idempotencyKey: %w", err)
 	}
-	if idempotencyKey == "" {
-		return EventBatch{}, fmt.Errorf("%w: idempotencyKey empty", ErrInvalidPayload)
+	if !validVisibleASCII(idempotencyKey, 128) {
+		return EventBatch{}, fmt.Errorf("%w: idempotencyKey invalid", ErrInvalidPayload)
 	}
 	idempotencyFields, err := decodeStrictObject(fields["idempotencyResult"], idempotencyResultJSONFields...)
 	if err != nil {
@@ -780,6 +776,28 @@ func strictStringField(fields map[string]json.RawMessage, name string) (string, 
 	return value, nil
 }
 
+func strictRequestIDField(fields map[string]json.RawMessage, name string) (string, error) {
+	value, err := strictStringField(fields, name)
+	if err != nil {
+		return "", err
+	}
+	if !validVisibleASCII(value, 128) {
+		return "", fmt.Errorf("%w: %s invalid", ErrInvalidPayload, name)
+	}
+	return value, nil
+}
+
+func strictClientOrderIDField(fields map[string]json.RawMessage, name string) (string, error) {
+	value, err := strictStringField(fields, name)
+	if err != nil {
+		return "", err
+	}
+	if !ValidClientOrderID(value) {
+		return "", fmt.Errorf("%w: %s invalid", ErrInvalidPayload, name)
+	}
+	return value, nil
+}
+
 func strictBoolField(fields map[string]json.RawMessage, name string) (bool, error) {
 	value, err := decodeStrictBool(fields[name])
 	if err != nil {
@@ -976,7 +994,7 @@ func validateStrictFillPayload(fields map[string]json.RawMessage, remainingZero 
 	if err != nil {
 		return err
 	}
-	if _, err := strictStringField(fields, "clientOrderId"); err != nil {
+	if _, err := strictClientOrderIDField(fields, "clientOrderId"); err != nil {
 		return err
 	}
 	if orderID == 0 || accountID == 0 || reservationID == 0 || tradeID == 0 {
@@ -1117,10 +1135,10 @@ func validateStrictPayload(eventType EventType, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "clientOrderId"); err != nil {
+		if _, err := strictClientOrderIDField(fields, "clientOrderId"); err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "requestId"); err != nil {
+		if _, err := strictRequestIDField(fields, "requestId"); err != nil {
 			return err
 		}
 		if orderID == 0 || accountID == 0 || version == 0 || originalSize <= 0 {
@@ -1180,7 +1198,7 @@ func validateStrictPayload(eventType EventType, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "clientOrderId"); err != nil {
+		if _, err := strictClientOrderIDField(fields, "clientOrderId"); err != nil {
 			return err
 		}
 		if orderID == 0 || accountID == 0 || reservationID == 0 || placementSeq == 0 {
@@ -1236,13 +1254,13 @@ func validateStrictPayload(eventType EventType, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "requestId"); err != nil {
+		if _, err := strictRequestIDField(fields, "requestId"); err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "takerClientOrderId"); err != nil {
+		if _, err := strictClientOrderIDField(fields, "takerClientOrderId"); err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "makerClientOrderId"); err != nil {
+		if _, err := strictClientOrderIDField(fields, "makerClientOrderId"); err != nil {
 			return err
 		}
 		if tradeID == 0 || takerOrderID == 0 || makerOrderID == 0 ||
@@ -1297,10 +1315,10 @@ func validateStrictPayload(eventType EventType, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "clientOrderId"); err != nil {
+		if _, err := strictClientOrderIDField(fields, "clientOrderId"); err != nil {
 			return err
 		}
-		if _, err := strictStringField(fields, "requestId"); err != nil {
+		if _, err := strictRequestIDField(fields, "requestId"); err != nil {
 			return err
 		}
 		if orderID == 0 || accountID == 0 || reservationID == 0 || version < 2 {
@@ -1502,7 +1520,7 @@ func validateStrictPayload(eventType EventType, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		requestID, err := strictStringField(fields, "requestId")
+		requestID, err := strictRequestIDField(fields, "requestId")
 		if err != nil {
 			return err
 		}
@@ -2206,9 +2224,15 @@ func decodeStrictIdempotencyResult(fields map[string]json.RawMessage, key string
 	if err != nil {
 		return nil, fmt.Errorf("clientId: %w", err)
 	}
+	if !validVisibleASCII(clientID, 64) {
+		return nil, fmt.Errorf("%w: clientId invalid", ErrInvalidPayload)
+	}
 	resultKey, err := decodeStrictString(fields["key"])
 	if err != nil {
 		return nil, fmt.Errorf("key: %w", err)
+	}
+	if !validVisibleASCII(resultKey, 128) {
+		return nil, fmt.Errorf("%w: key invalid", ErrInvalidPayload)
 	}
 	if resultKey != key {
 		return nil, fmt.Errorf("%w: idempotency key mismatch", ErrInvalidPayload)
@@ -2439,6 +2463,18 @@ func validAssetID(value string) bool {
 	return true
 }
 
+func validVisibleASCII(value string, maxLen int) bool {
+	if len(value) == 0 || len(value) > maxLen {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x21 || value[i] > 0x7E {
+			return false
+		}
+	}
+	return true
+}
+
 func encodeStrictEventBatch(batch EventBatch) ([]byte, error) {
 	if batch.WALSequence == 0 {
 		return nil, fmt.Errorf("%w: walSequence must be >=1", ErrInvalidPayload)
@@ -2449,11 +2485,11 @@ func encodeStrictEventBatch(batch EventBatch) ([]byte, error) {
 	if !validCommandType(batch.CommandType) {
 		return nil, fmt.Errorf("%w: commandType %q", ErrInvalidPayload, batch.CommandType)
 	}
-	if batch.RequestID == "" {
-		return nil, fmt.Errorf("%w: requestId empty", ErrInvalidPayload)
+	if batch.RequestID == "" || !validVisibleASCII(batch.RequestID, 128) {
+		return nil, fmt.Errorf("%w: requestId invalid", ErrInvalidPayload)
 	}
-	if batch.IdempotencyKey == nil || *batch.IdempotencyKey == "" {
-		return nil, fmt.Errorf("%w: idempotencyKey empty or missing", ErrInvalidPayload)
+	if batch.IdempotencyKey == nil || !validVisibleASCII(*batch.IdempotencyKey, 128) {
+		return nil, fmt.Errorf("%w: idempotencyKey invalid", ErrInvalidPayload)
 	}
 	if batch.IdempotencyResult == nil {
 		return nil, fmt.Errorf("%w: idempotencyResult missing", ErrInvalidPayload)
@@ -2558,6 +2594,12 @@ func encodeStrictEventEnvelope(event Event) (json.RawMessage, error) {
 }
 
 func encodeStrictIdempotencyResult(result *IdempotencyResult, key string, command CommandType, walSequence, commandSequence uint64) (json.RawMessage, error) {
+	if !validVisibleASCII(result.ClientID, 64) {
+		return nil, fmt.Errorf("%w: clientId invalid", ErrInvalidPayload)
+	}
+	if !validVisibleASCII(result.Key, 128) || !validVisibleASCII(key, 128) {
+		return nil, fmt.Errorf("%w: idempotency key invalid", ErrInvalidPayload)
+	}
 	if result.Key != key {
 		return nil, fmt.Errorf("%w: idempotency key mismatch", ErrInvalidPayload)
 	}
@@ -2810,186 +2852,4 @@ func encodeStrictManagementResult(kind ResultKind, result *ManagementResult) (js
 		return nil, fmt.Errorf("%w: resultKind %q", ErrInvalidPayload, kind)
 	}
 	return strictJSONObject(fields), nil
-}
-
-type payloadEvent struct {
-	Type domain.EventType `json:"type"`
-	Data json.RawMessage  `json:"data"`
-}
-
-func encodePayload(batch domain.EventBatch) ([]byte, error) {
-	if len(batch.Events) == 0 {
-		return nil, fmt.Errorf("%w: empty event batch", ErrInvalidPayload)
-	}
-	events := make([]payloadEvent, 0, len(batch.Events))
-	for i, raw := range batch.Events {
-		ev, err := encodeEvent(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%w: event %d: %v", ErrInvalidPayload, i, err)
-		}
-		events = append(events, ev)
-	}
-	p := payloadBatch{
-		WALSequence:       batch.WALSequence,
-		CommandSequence:   batch.CommandSequence,
-		CommandType:       batch.CommandType,
-		RequestID:         batch.RequestID,
-		IdempotencyKey:    batch.IdempotencyKey,
-		Events:            events,
-		CreatedAt:         batch.CreatedAt,
-		IdempotencyResult: batch.IdempotencyResult,
-	}
-	payload, err := json.Marshal(p)
-	if err != nil {
-		return nil, fmt.Errorf("%w: marshal batch: %v", ErrInvalidPayload, err)
-	}
-	if len(payload) > MaxPayloadLength {
-		return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLarge, len(payload))
-	}
-	return payload, nil
-}
-
-func encodeEvent(raw domain.DomainEvent) (payloadEvent, error) {
-	if raw == nil {
-		return payloadEvent{}, fmt.Errorf("nil domain event")
-	}
-	var (
-		eventType domain.EventType
-		data      []byte
-		err       error
-	)
-	switch e := raw.(type) {
-	case *domain.OrderAccepted:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderAccepted")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.OrderRejected:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderRejected")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.OrderOpened:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderOpened")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.TradeExecuted:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil TradeExecuted")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.OrderPartiallyFilled:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderPartiallyFilled")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.OrderFilled:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderFilled")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	case *domain.OrderCanceled:
-		if e == nil {
-			return payloadEvent{}, fmt.Errorf("nil OrderCanceled")
-		}
-		eventType = e.EventType()
-		data, err = json.Marshal(e)
-	default:
-		return payloadEvent{}, fmt.Errorf("unsupported domain event %T", raw)
-	}
-	if err != nil {
-		return payloadEvent{}, fmt.Errorf("marshal %s: %w", eventType, err)
-	}
-	return payloadEvent{Type: eventType, Data: data}, nil
-}
-
-func decodePayload(payload []byte) (domain.EventBatch, error) {
-	if len(payload) == 0 {
-		return domain.EventBatch{}, fmt.Errorf("%w: empty payload", ErrInvalidPayload)
-	}
-	var p payloadBatch
-	if err := json.Unmarshal(payload, &p); err != nil {
-		return domain.EventBatch{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
-	}
-	if len(p.Events) == 0 {
-		return domain.EventBatch{}, fmt.Errorf("%w: no events", ErrInvalidPayload)
-	}
-	events := make([]domain.DomainEvent, 0, len(p.Events))
-	for i, pe := range p.Events {
-		ev, err := decodeEvent(pe)
-		if err != nil {
-			return domain.EventBatch{}, fmt.Errorf("%w: event %d: %v", ErrInvalidPayload, i, err)
-		}
-		events = append(events, ev)
-	}
-	return domain.EventBatch{
-		WALSequence:       p.WALSequence,
-		CommandSequence:   p.CommandSequence,
-		CommandType:       p.CommandType,
-		RequestID:         p.RequestID,
-		IdempotencyKey:    p.IdempotencyKey,
-		Events:            events,
-		CreatedAt:         p.CreatedAt,
-		IdempotencyResult: p.IdempotencyResult,
-	}, nil
-}
-
-func decodeEvent(pe payloadEvent) (domain.DomainEvent, error) {
-	trimmed := bytes.TrimSpace(pe.Data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, fmt.Errorf("%s: missing event data", pe.Type)
-	}
-	switch pe.Type {
-	case domain.EventTypeOrderAccepted:
-		var e domain.OrderAccepted
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeOrderRejected:
-		var e domain.OrderRejected
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeOrderOpened:
-		var e domain.OrderOpened
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeTradeExecuted:
-		var e domain.TradeExecuted
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeOrderPartiallyFilled:
-		var e domain.OrderPartiallyFilled
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeOrderFilled:
-		var e domain.OrderFilled
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	case domain.EventTypeOrderCanceled:
-		var e domain.OrderCanceled
-		if err := json.Unmarshal(trimmed, &e); err != nil {
-			return nil, err
-		}
-		return &e, nil
-	default:
-		return nil, fmt.Errorf("unknown event type %q", pe.Type)
-	}
 }

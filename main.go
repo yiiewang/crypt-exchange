@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
 
 	"github.com/cloakscn/crypto-exchange/domain"
 	"github.com/cloakscn/crypto-exchange/engine"
+	"github.com/cloakscn/crypto-exchange/ledger"
+	"github.com/cloakscn/crypto-exchange/wal"
 	"github.com/labstack/echo"
 )
 
@@ -39,22 +42,79 @@ const (
 	MarketETH = engine.MarketETH
 )
 
+// ExchangeConfig binds the Engine Genesis configuration with the preferred
+// default market used by cancel requests that do not carry a market path.
+type ExchangeConfig struct {
+	Engine        engine.EngineConfig
+	DefaultMarket Market
+}
+
+func DefaultExchangeConfig() ExchangeConfig {
+	ec := engine.DefaultEngineConfig()
+	return ExchangeConfig{
+		Engine:        ec,
+		DefaultMarket: Market(ec.Markets[0].Market),
+	}
+}
+
+func validateExchangeConfig(cfg ExchangeConfig) error {
+	if err := cfg.Engine.Validate(); err != nil {
+		return err
+	}
+	if cfg.DefaultMarket == "" {
+		return errors.New("default market is required")
+	}
+	for _, binding := range cfg.Engine.Markets {
+		if binding.Market == string(cfg.DefaultMarket) {
+			return nil
+		}
+	}
+	return fmt.Errorf("default market %q is not configured", cfg.DefaultMarket)
+}
+
 type Exchange struct {
-	engine *engine.Engine
+	engine        *engine.Engine
+	defaultMarket Market
+	config        ExchangeConfig
+}
+
+func newExchangeFromEngine(eng *engine.Engine, cfg ExchangeConfig) *Exchange {
+	return &Exchange{engine: eng, defaultMarket: cfg.DefaultMarket, config: cfg}
 }
 
 func NewExchange() *Exchange {
-	return &Exchange{
-		engine: engine.NewEngine(),
+	cfg := DefaultExchangeConfig()
+	eng, err := engine.NewEngineWithConfig(cfg.Engine)
+	if err != nil {
+		panic(fmt.Sprintf("exchange: initialize engine: %v", err))
 	}
+	return newExchangeFromEngine(eng, cfg)
 }
 
-func NewExchangeWithWAL(path string) (*Exchange, error) {
-	eng, err := engine.OpenEngine(path)
+func NewExchangeWithConfig(cfg ExchangeConfig) (*Exchange, error) {
+	if err := validateExchangeConfig(cfg); err != nil {
+		return nil, err
+	}
+	eng, err := engine.NewEngineWithConfig(cfg.Engine)
 	if err != nil {
 		return nil, err
 	}
-	return &Exchange{engine: eng}, nil
+	return newExchangeFromEngine(eng, cfg), nil
+}
+
+func NewExchangeWithWAL(path string) (*Exchange, error) {
+	return NewExchangeWithWALConfig(path, DefaultExchangeConfig())
+}
+
+func NewExchangeWithWALConfig(path string, cfg ExchangeConfig) (*Exchange, error) {
+	if err := validateExchangeConfig(cfg); err != nil {
+		return nil, err
+	}
+	eng, err := engine.OpenEngineWithConfig(path, cfg.Engine)
+	if err != nil {
+		return nil, err
+	}
+	return newExchangeFromEngine(eng, cfg), nil
 }
 
 func (ex *Exchange) Close() {
@@ -77,9 +137,11 @@ type PlaceOrderReq struct {
 	Price  json.Number `json:"price"`
 	Market Market      `json:"market"`
 
+	AccountID     json.RawMessage `json:"accountId"`
+	ClientOrderID string          `json:"clientOrderId,omitempty"`
+
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 	ClientID       string `json:"clientId,omitempty"`
-	ClientOrderID  string `json:"clientOrderId,omitempty"`
 	RequestID      string `json:"requestId,omitempty"`
 }
 
@@ -89,34 +151,70 @@ type MatchedOrder struct {
 	Size  float64 `json:"size"`
 }
 
+func errorResponse(err error) (int, string) {
+	switch {
+	case errors.Is(err, engine.ErrEngineClosed):
+		return http.StatusServiceUnavailable, "engine closed"
+	case errors.Is(err, engine.ErrEngineFailed), errors.Is(err, engine.ErrInternalState):
+		return http.StatusInternalServerError, "internal error"
+	case errors.Is(err, engine.ErrInsufficientLiquidity):
+		return http.StatusBadRequest, "insufficient liquidity"
+	case errors.Is(err, engine.ErrIdempotencyConflict):
+		return http.StatusBadRequest, "idempotency conflict"
+	case errors.Is(err, ledger.ErrResourceLimit):
+		return http.StatusBadRequest, "resource limit exceeded"
+	case errors.Is(err, engine.ErrOrderNotFound):
+		return http.StatusBadRequest, "order not found"
+	default:
+		return http.StatusBadRequest, err.Error()
+	}
+}
+
 func errorStatus(err error) int {
-	if errors.Is(err, engine.ErrEngineClosed) {
-		return http.StatusServiceUnavailable
+	status, _ := errorResponse(err)
+	return status
+}
+
+func writeEngineError(c echo.Context, err error) error {
+	if isContextError(err) {
+		return err
 	}
-	if errors.Is(err, engine.ErrEngineFailed) || errors.Is(err, engine.ErrInternalState) {
-		return http.StatusInternalServerError
-	}
-	return http.StatusBadRequest
+	status, msg := errorResponse(err)
+	return c.JSON(status, map[string]any{"msg": msg})
 }
 
 func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func requestIdempotencyMeta(c echo.Context, fallbackKey, fallbackClientID, fallbackRequestID string) (key, clientID, requestID string) {
-	key = c.Request().Header.Get("Idempotency-Key")
-	if key == "" {
-		key = fallbackKey
+func parseStrictPositiveUint(text string) (uint64, bool) {
+	if text == "" {
+		return 0, false
 	}
-	clientID = c.Request().Header.Get("X-Client-ID")
-	if clientID == "" {
-		clientID = fallbackClientID
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return 0, false
+		}
 	}
-	requestID = c.Request().Header.Get("X-Request-ID")
-	if requestID == "" {
-		requestID = fallbackRequestID
+	value, err := strconv.ParseUint(text, 10, 64)
+	if err != nil || value == 0 {
+		return 0, false
 	}
-	return key, clientID, requestID
+	return value, true
+}
+
+func chooseMetaField(headerVal, bodyVal, field string, maxLen int) (string, string) {
+	if headerVal != "" && bodyVal != "" && headerVal != bodyVal {
+		return "", fmt.Sprintf("conflicting %s in header and body", field)
+	}
+	value := headerVal
+	if value == "" {
+		value = bodyVal
+	}
+	if !ledger.ValidVisibleASCII(value, maxLen) {
+		return "", fmt.Sprintf("missing or invalid %s", field)
+	}
+	return value, ""
 }
 
 func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
@@ -124,7 +222,11 @@ func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 	dec := json.NewDecoder(c.Request().Body)
 	dec.UseNumber()
 	if err := dec.Decode(&placeOrderReq); err != nil {
-		return c.JSON(http.StatusExpectationFailed, nil)
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "invalid request"})
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "invalid request"})
 	}
 
 	switch placeOrderReq.Type {
@@ -135,30 +237,47 @@ func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 		})
 	}
 
-	spec, err := engine.MarketSpecFor(placeOrderReq.Market)
-	if err != nil {
-		return c.JSON(errorStatus(err), map[string]any{
-			"msg": err.Error(),
-		})
+	idempotencyKey, msg := chooseMetaField(c.Request().Header.Get("Idempotency-Key"), placeOrderReq.IdempotencyKey, "idempotencyKey", ledger.MaxKeyLength)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
+	}
+	clientID, msg := chooseMetaField(c.Request().Header.Get("X-Client-ID"), placeOrderReq.ClientID, "clientId", ledger.MaxClientIDLength)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
+	}
+	requestID, msg := chooseMetaField(c.Request().Header.Get("X-Request-ID"), placeOrderReq.RequestID, "requestId", ledger.MaxRequestIDLen)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
+	}
+	accountID, ok := parseStrictPositiveUint(string(placeOrderReq.AccountID))
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "invalid accountId"})
+	}
+	if !wal.ValidClientOrderID(placeOrderReq.ClientOrderID) {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "invalid clientOrderId"})
+	}
+
+	binding, ok := ex.engine.MarketBindingFor(placeOrderReq.Market)
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "market not found"})
+	}
+	spec := domain.MarketSpec{
+		PriceScale: binding.PriceScale,
+		QtyScale:   binding.QtyScale,
+		TickSize:   domain.PriceTicks(binding.TickSize),
+		LotSize:    domain.QtyUnits(binding.LotSize),
 	}
 	sizeUnits, err := domain.ParseQtyUnitsNumber(placeOrderReq.Size, spec)
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]any{
-			"msg": err.Error(),
-		})
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": err.Error()})
 	}
 	var priceTicks domain.PriceTicks
 	if placeOrderReq.Type == LimitOrder {
 		priceTicks, err = domain.ParsePriceTicksNumber(placeOrderReq.Price, spec)
 		if err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]any{
-				"msg": err.Error(),
-			})
+			return c.JSON(http.StatusBadRequest, map[string]any{"msg": err.Error()})
 		}
 	}
-
-	idempotencyKey, clientID, requestID := requestIdempotencyMeta(
-		c, placeOrderReq.IdempotencyKey, placeOrderReq.ClientID, placeOrderReq.RequestID)
 
 	reply, err := ex.engine.Submit(c.Request().Context(), engine.Command{
 		Type: engine.CmdPlaceOrder,
@@ -170,26 +289,21 @@ func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 			PriceTicks:    priceTicks,
 			QtyUnits:      sizeUnits,
 			ClientOrderID: placeOrderReq.ClientOrderID,
+			AccountID:     accountID,
 		},
 		IdempotencyKey: idempotencyKey,
 		ClientID:       clientID,
 		RequestID:      requestID,
 	})
 	if err != nil {
-		if isContextError(err) {
-			return err
-		}
-		return c.JSON(errorStatus(err), map[string]any{
-			"msg": err.Error(),
-		})
+		return writeEngineError(c, err)
 	}
 
 	if placeOrderReq.Type == LimitOrder {
-		return c.JSON(200, map[string]any{
+		return c.JSON(http.StatusOK, map[string]any{
 			"msg": "limit order placed",
 		})
 	}
-
 	matchOrders := make([]*MatchedOrder, len(reply.Matches))
 	for i, match := range reply.Matches {
 		matchOrders[i] = &MatchedOrder{
@@ -198,8 +312,7 @@ func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
 			Size:  match.Size,
 		}
 	}
-
-	return c.JSON(200, map[string]any{
+	return c.JSON(http.StatusOK, map[string]any{
 		"matches": matchOrders,
 	})
 }
@@ -221,28 +334,23 @@ type OrderbookRep struct {
 
 func (ex *Exchange) handleGetBook(c echo.Context) error {
 	market := Market(c.Param("market"))
-
 	reply, err := ex.engine.Submit(c.Request().Context(), engine.Command{
 		Type:    engine.CmdGetBook,
 		GetBook: &engine.GetBookArgs{Market: market},
 	})
 	if err != nil {
-		if isContextError(err) {
-			return err
-		}
-		return c.JSON(errorStatus(err), map[string]any{
-			"msg": err.Error(),
-		})
+		return writeEngineError(c, err)
 	}
-
 	snapshot := reply.Book
+	if snapshot == nil {
+		return c.JSON(http.StatusInternalServerError, map[string]any{"msg": "internal error"})
+	}
 	orderbookRep := OrderbookRep{
 		TotalBidVolume: snapshot.TotalBidVolume,
 		TotalAskVolume: snapshot.TotalAskVolume,
 		Asks:           make([]*Order, 0, len(snapshot.Asks)),
 		Bids:           make([]*Order, 0, len(snapshot.Bids)),
 	}
-
 	for _, order := range snapshot.Asks {
 		orderbookRep.Asks = append(orderbookRep.Asks, &Order{
 			Id:        order.ID,
@@ -252,7 +360,6 @@ func (ex *Exchange) handleGetBook(c echo.Context) error {
 			Timestamp: order.Timestamp,
 		})
 	}
-
 	for _, order := range snapshot.Bids {
 		orderbookRep.Bids = append(orderbookRep.Bids, &Order{
 			Id:        order.ID,
@@ -262,38 +369,45 @@ func (ex *Exchange) handleGetBook(c echo.Context) error {
 			Timestamp: order.Timestamp,
 		})
 	}
-
 	return c.JSON(http.StatusOK, orderbookRep)
 }
 
 func (ex *Exchange) cancelOrder(c echo.Context) error {
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]any{
-			"msg": "order not found",
-		})
+	id, ok := parseStrictPositiveUint(c.Param("id"))
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "order not found"})
+	}
+	accountID, ok := parseStrictPositiveUint(c.Request().Header.Get("X-Account-ID"))
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "invalid accountId"})
+	}
+	idempotencyKey, msg := chooseMetaField(c.Request().Header.Get("Idempotency-Key"), "", "idempotencyKey", ledger.MaxKeyLength)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
+	}
+	clientID, msg := chooseMetaField(c.Request().Header.Get("X-Client-ID"), "", "clientId", ledger.MaxClientIDLength)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
+	}
+	requestID, msg := chooseMetaField(c.Request().Header.Get("X-Request-ID"), "", "requestId", ledger.MaxRequestIDLen)
+	if msg != "" {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": msg})
 	}
 
-	idempotencyKey, clientID, requestID := requestIdempotencyMeta(c, "", "", "")
-	_, err = ex.engine.Submit(c.Request().Context(), engine.Command{
+	_, err := ex.engine.Submit(c.Request().Context(), engine.Command{
 		Type: engine.CmdCancelOrder,
 		Cancel: &engine.CancelOrderArgs{
-			Market:  MarketETH,
-			OrderID: id,
+			Market:    ex.defaultMarket,
+			OrderID:   id,
+			AccountID: accountID,
 		},
 		IdempotencyKey: idempotencyKey,
 		ClientID:       clientID,
 		RequestID:      requestID,
 	})
 	if err != nil {
-		if isContextError(err) {
-			return err
-		}
-		return c.JSON(errorStatus(err), map[string]any{
-			"msg": err.Error(),
-		})
+		return writeEngineError(c, err)
 	}
-
 	return c.JSON(http.StatusOK, map[string]any{
 		"msg": "order cancelled",
 	})

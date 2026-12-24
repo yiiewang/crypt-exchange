@@ -14,7 +14,7 @@ JSON UseNumber/原始十进制文本；非法精度/tick/lot/非正数拒绝；�
 
 ## 3. Account / Asset / Market
 
-Account ID 非零唯一、创建 Sequence=1、只允许 ACTIVE/FROZEN；FROZEN 禁止新订单/入账但已有订单可成交/撤单；CLOSED 不可进入。Asset Scale 不可变、被引用不可删除。Market Base/Quote 不同且 ACTIVE，精度/Tick/Lot 一致，ConfigHash 覆盖完整配置。同账户自成交在 Planner/Apply 双重拒绝。
+Account ID 非零唯一、创建 Sequence=1、只允许 ACTIVE/FROZEN；FROZEN 禁止新订单/入账但已有订单可成交/撤单；CLOSED 不可进入。Asset Scale 不可变、被引用不可删除。Market Base/Quote 不同，精度/Tick/Lot 一致，ConfigHash 覆盖完整配置；Genesis 初始化时 MarketBinding 仅通过结构校验，订单/Reservation/模拟入账等运行时操作要求 Base/Quote Asset 存在且 ACTIVE。同账户自成交在 Planner/Apply 双重拒绝。
 
 ## 4. Ledger 模板（断言完整 Posting）
 
@@ -65,7 +65,7 @@ CommandRejected 不分配 OrderID、不写 WAL、不持久化幂等；OrderRejec
 
 ## 11. Snapshot
 
-`SnapshotState = Apply(WAL[1..SnapshotWALSequence])`。完整保存 Trading、Account、Asset、Journal/Posting、Balance 科目投影、Reservation/Entry、Idempotency、Control 和游标。覆盖临时文件写失败、文件 fsync、Close、Rename 前后、目录 fsync、Snapshot 与命令并发、多 Snapshot、SaveSnapshot 与 Close、损坏 Snapshot、非法状态、cursor 超尾部、资金/幂等恢复。Rename 后目录 fsync 失败 UNKNOWN。Snapshot+Incremental 与 WAL Full Replay 逐字段比较，并用独立 Ledger/Reservation Reference 复算。
+`SnapshotState = Apply(WAL[1..SnapshotWALSequence])`。Stage 3.6 Snapshot 使用 `CXS3` 新格式（16 字节头 + 严格 JSON payload DTO），完整保存 Trading、Account、Asset、Journal/Posting、Balance 科目投影、Reservation/Entry、Idempotency、Control、Cursors 与 Genesis 配置；`SnapshotWALSequence >= 1`，游标必须命中真实 WAL 记录边界且与记录 S 的 Event/Command 游标一致，Next*ID 满足静态不变量。覆盖临时文件写失败、文件 fsync、Close（Close 等待进行中的 Snapshot，旧 Close 不等待语义被 Stage 3.6 取代）、Rename 前后、目录 fsync、Snapshot 与命令并发、多 Snapshot、SaveSnapshot 与 Close、待处理 SaveSnapshot 在 Close 后返回 closed、损坏 Snapshot、旧 `CXSN` 拒绝、非法状态、cursor 超尾部、资金/幂等恢复。Rename 后目录 fsync 失败 UNKNOWN。Snapshot+Incremental 与 WAL Full Replay 逐字段比较，并用独立 Ledger/Reservation Reference 复算。
 
 ## 12. 并发、Race、子进程
 
@@ -101,7 +101,7 @@ Domain/Schema → Account/Asset/Ledger → Reservation → Funded Order → Sett
 |---|---|---|---|
 | FZ-01 | 单一 schema 严格 Codec | 固定 Batch/Envelope 字段、封闭枚举、未知/重复/缺省/null/0、字段类型与宽度、19 种 payload round-trip 与拒绝用例 | NOT COVERED |
 | FZ-02 | 幂等永久保留 | `expiresAt=null`、`retentionPolicy=permanent`；Lookup 不过滤过期；Snapshot/Replay 全量保留；无清理路径 | NOT COVERED |
-| FZ-03 | Command / Scope | 在线命令与 Scope 一一映射；未知值拒绝；非空 `requestId` 与成对幂等元数据 | NOT COVERED |
+| FZ-03 | Command / Scope | 在线命令与 Scope 一一映射；未知值拒绝；非空 `requestId`/`clientId`/`idempotencyKey`（长度/字符集限制）；RequestHash 规范化向量 | NOT COVERED |
 | FZ-04 | Result Union | ResultKind 与 ManagementResult 唯一匹配；非适用字段缺省；ID/金额/Hash/序号校验 | NOT COVERED |
 | FZ-05 | Envelope Scope | GLOBAL/MARKET 与 Idempotency Scope 完全隔离；GLOBAL Market 为空、MARKET 非空 | NOT COVERED |
 | FZ-06 | 模拟入账 | Credit+Journal；Journal.ReservationID=0；无 Reservation/Entry；伪造模拟入账 Entry 拒绝 | NOT COVERED |

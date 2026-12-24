@@ -3,6 +3,7 @@ package ledger
 import (
 	"reflect"
 	"sort"
+	"strconv"
 	"testing"
 
 	"github.com/cloakscn/crypto-exchange/wal"
@@ -98,13 +99,18 @@ func creditVersionChanges(userID, systemID, userSeq, systemSeq uint64) []wal.Acc
 
 func makeSimulatedCreditBatch(seq uint64, credit *wal.SimulatedCreditAppliedPayload, journal *wal.JournalPostedPayload,
 	changes []wal.AccountVersionChange, journalFirst bool) wal.EventBatch {
+	return makeSimulatedCreditBatchAt(seq, seq, seq, credit, journal, changes, journalFirst)
+}
+
+func makeSimulatedCreditBatchAt(walSeq, cmdSeq, firstEventSeq uint64, credit *wal.SimulatedCreditAppliedPayload,
+	journal *wal.JournalPostedPayload, changes []wal.AccountVersionChange, journalFirst bool) wal.EventBatch {
 	if changes == nil {
 		changes = []wal.AccountVersionChange{}
 	}
 	creditEvent := wal.Event{
 		Type: wal.EventSimulatedCreditApplied,
 		Data: wal.EventEnvelope{
-			EventSequence: seq,
+			EventSequence: firstEventSeq,
 			EventType:     wal.EventSimulatedCreditApplied,
 			Scope:         wal.ScopeGlobal,
 			Market:        "",
@@ -115,7 +121,7 @@ func makeSimulatedCreditBatch(seq uint64, credit *wal.SimulatedCreditAppliedPayl
 	journalEvent := wal.Event{
 		Type: wal.EventJournalPosted,
 		Data: wal.EventEnvelope{
-			EventSequence: seq + 1,
+			EventSequence: firstEventSeq + 1,
 			EventType:     wal.EventJournalPosted,
 			Scope:         wal.ScopeGlobal,
 			Market:        "",
@@ -125,35 +131,67 @@ func makeSimulatedCreditBatch(seq uint64, credit *wal.SimulatedCreditAppliedPayl
 	}
 	events := []wal.Event{creditEvent, journalEvent}
 	if journalFirst {
-		journalEvent.Data.EventSequence = seq
-		creditEvent.Data.EventSequence = seq + 1
+		journalEvent.Data.EventSequence = firstEventSeq
+		creditEvent.Data.EventSequence = firstEventSeq + 1
 		events = []wal.Event{journalEvent, creditEvent}
 	}
-	return wal.EventBatch{
-		WALSequence:     seq,
-		CommandSequence: seq,
-		CommandType:     wal.CommandSimulatedCredit,
-		RequestID:       credit.RequestID,
-		Events:          events,
-		CreatedAt:       100,
-		IdempotencyResult: &wal.IdempotencyResult{
-			EventSequenceStart: seq,
-			EventSequenceEnd:   seq + 1,
-		},
+	batch := wal.EventBatch{
+		WALSequence:           walSeq,
+		CommandSequence:       cmdSeq,
+		CommandType:           wal.CommandSimulatedCredit,
+		RequestID:             credit.RequestID,
+		Events:                events,
+		CreatedAt:             100,
 		AccountVersionChanges: changes,
+	}
+	attachCreditIdempotency(&batch)
+	return batch
+}
+
+func attachCreditIdempotency(batch *wal.EventBatch) {
+	key := "key-" + strconv.FormatUint(batch.WALSequence, 10)
+	batch.IdempotencyKey = &key
+	kind, _ := resultKindForCommand(batch.CommandType)
+	result := &wal.IdempotencyResult{
+		ClientID:                "client-1",
+		Key:                     key,
+		Scope:                   batch.CommandType,
+		RequestHash:             [32]byte{1},
+		ExecutionStatus:         wal.ExecutionSucceeded,
+		OriginalResponseSummary: wal.ResponseSummary{HTTPStatus: 200, Outcome: "OK", Message: ""},
+		WALSequence:             batch.WALSequence,
+		CommandSequence:         batch.CommandSequence,
+		EventSequenceStart:      batch.Events[0].Data.EventSequence,
+		EventSequenceEnd:        batch.Events[len(batch.Events)-1].Data.EventSequence,
+		CreatedAt:               batch.CreatedAt,
+		RetentionPolicy:         wal.RetentionPolicyPermanent,
+		ResultKind:              kind,
+	}
+	if management, err := expectedManagementResult(*batch); err == nil {
+		result.ManagementResult = management
+	}
+	batch.IdempotencyResult = result
+}
+
+func syncCreditBatchResult(batch *wal.EventBatch) {
+	if batch == nil || batch.IdempotencyResult == nil || len(batch.Events) == 0 {
+		return
+	}
+	if management, err := expectedManagementResult(*batch); err == nil {
+		batch.IdempotencyResult.ManagementResult = management
 	}
 }
 
 func TestIndependentLedgerReference(t *testing.T) {
 	state := setupCreditState(t)
-	credit1 := newCreditPayload(1, "BTC", 1000, 1, 10, 1, "req-credit-1")
-	journal1 := newJournalPayload(2, 1, "BTC", 1000, 10, 1)
+	credit1 := newCreditPayload(1, "BTC", 1000, 1, 1, 1, "req-credit-1")
+	journal1 := newJournalPayload(2, 1, "BTC", 1000, 1, 1)
 	batch1 := makeSimulatedCreditBatch(5, credit1, journal1, creditVersionChanges(1, 2, 1, 1), false)
 	state = mustApplyForTest(t, state, batch1, 5)
 
-	credit2 := newCreditPayload(1, "BTC", 250, 2, 11, 2, "req-credit-2")
-	journal2 := newJournalPayload(2, 1, "BTC", 250, 11, 2)
-	batch2 := makeSimulatedCreditBatch(6, credit2, journal2, creditVersionChanges(1, 2, 2, 2), true)
+	credit2 := newCreditPayload(1, "BTC", 250, 2, 2, 2, "req-credit-2")
+	journal2 := newJournalPayload(2, 1, "BTC", 250, 2, 2)
+	batch2 := makeSimulatedCreditBatchAt(6, 6, 7, credit2, journal2, creditVersionChanges(1, 2, 2, 2), true)
 	state = mustApplyForTest(t, state, batch2, 6)
 
 	if len(state.Journals) != 2 || len(state.JournalSources) != 2 || len(state.Credits) != 2 {
@@ -224,10 +262,10 @@ func TestIndependentLedgerReference(t *testing.T) {
 	}
 
 	clone := state.Clone()
-	journal := clone.Journals[10]
+	journal := clone.Journals[1]
 	journal.Postings[0].Amount = 1
-	clone.Journals[10] = journal
-	if state.Journals[10].Postings[0].Amount != 1000 {
+	clone.Journals[1] = journal
+	if state.Journals[1].Postings[0].Amount != 1000 {
 		t.Fatal("clone shared journal postings slice with original")
 	}
 }

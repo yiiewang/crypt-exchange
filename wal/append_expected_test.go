@@ -2,6 +2,8 @@ package wal
 
 import (
 	"errors"
+	"os"
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -17,9 +19,13 @@ func simpleStrictBatch(seq uint64) EventBatch {
 	return batch
 }
 
+// TestAppendExpectedWritesAndReopens verifies that AppendExpected writes a
+// strict batch at the expected sequence, advances NextSequence, and that a
+// strict reopen restores the same sequence, record count, frame timestamp and
+// decoded strict batch. It guards the migrated strict WAL helper path.
 func TestAppendExpectedWritesAndReopens(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 	next, err := w.NextSequence()
 	if err != nil || next != 1 {
 		t.Fatalf("NextSequence = %d, %v; want 1, nil", next, err)
@@ -36,7 +42,7 @@ func TestAppendExpectedWritesAndReopens(t *testing.T) {
 	}
 	closeWAL(t, w)
 
-	w = openWAL(t, path)
+	w = openStrictWALForTest(t, path)
 	defer w.Close()
 	if w.LastWALSequence() != 1 || w.RecordCount() != 1 {
 		t.Fatalf("reopen state seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
@@ -57,9 +63,12 @@ func TestAppendExpectedWritesAndReopens(t *testing.T) {
 	}
 }
 
+// TestAppendExpectedSequenceAndValidation verifies that AppendExpected rejects
+// duplicate, gap, out-of-order and batch/expected sequence mismatches without
+// advancing state, then still accepts the next valid strict batch.
 func TestAppendExpectedSequenceAndValidation(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 	defer w.Close()
 
 	if seq, err := w.AppendExpected(1, simpleStrictBatch(1)); err != nil || seq != 1 {
@@ -79,9 +88,12 @@ func TestAppendExpectedSequenceAndValidation(t *testing.T) {
 	}
 }
 
+// TestAppendExpectedRejectsInvalidBatchBeforeWrite verifies that strict schema
+// encoding errors are rejected before any bytes are written and leave the WAL
+// sequence, record count and NextSequence unchanged.
 func TestAppendExpectedRejectsInvalidBatchBeforeWrite(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 	defer w.Close()
 
 	batch := simpleStrictBatch(1)
@@ -97,24 +109,33 @@ func TestAppendExpectedRejectsInvalidBatchBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestAppendExpectedConcurrentSameExpectedOnlyOneSucceeds(t *testing.T) {
+// runConcurrentSameExpectedAppend opens a strict WAL, synchronizes workers on
+// a start-channel barrier, and has every worker call AppendExpected(1, batch)
+// concurrently. It returns the open WAL, its path, the batch and per-worker
+// errors; callers assert exactly-one-winner and persistence invariants.
+func runConcurrentSameExpectedAppend(t *testing.T, workers int) (*WAL, string, EventBatch, []error) {
+	t.Helper()
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
-	defer w.Close()
-
-	const workers = 16
+	w := openStrictWALForTest(t, path)
 	batch := simpleStrictBatch(1)
 	var wg sync.WaitGroup
+	start := make(chan struct{})
 	errs := make([]error, workers)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			<-start
 			_, errs[idx] = w.AppendExpected(1, batch)
 		}(i)
 	}
+	close(start)
 	wg.Wait()
+	return w, path, batch, errs
+}
 
+func assertSingleExpectedWinnerErrors(t *testing.T, errs []error) {
+	t.Helper()
 	successes := 0
 	for _, err := range errs {
 		if err == nil {
@@ -128,15 +149,82 @@ func TestAppendExpectedConcurrentSameExpectedOnlyOneSucceeds(t *testing.T) {
 	if successes != 1 {
 		t.Fatalf("successful concurrent AppendExpected = %d want 1", successes)
 	}
+}
+
+// TestAppendExpectedConcurrentSameExpectedOnlyOneSucceeds verifies that
+// concurrent AppendExpected calls for the same expected sequence are serialized
+// by the WAL lock/mutex: exactly one succeeds, losers return sequence errors,
+// and only one record is persisted. Synchronization uses a channel barrier.
+func TestAppendExpectedConcurrentSameExpectedOnlyOneSucceeds(t *testing.T) {
+	w, _, _, errs := runConcurrentSameExpectedAppend(t, 16)
+	defer w.Close()
+	assertSingleExpectedWinnerErrors(t, errs)
 	if w.LastWALSequence() != 1 || w.RecordCount() != 1 {
 		t.Fatalf("state after concurrent append: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
 	}
 }
 
+// TestStage36FZ10AppendExpectedConcurrentSingleWinner verifies the FZ-10 WAL
+// concurrency contract: with a goroutine barrier, concurrent AppendExpected
+// calls for the same expected sequence produce exactly one durable record and
+// one winner; all losers receive ErrSequence* and write nothing; one frame is
+// present on disk and strict reopen decodes exactly that batch. It prevents
+// double-write or lost-winner regressions on the strict WAL path.
+func TestStage36FZ10AppendExpectedConcurrentSingleWinner(t *testing.T) {
+	const workers = 24
+	w, path, batch, errs := runConcurrentSameExpectedAppend(t, workers)
+	assertSingleExpectedWinnerErrors(t, errs)
+	if w.LastWALSequence() != 1 || w.RecordCount() != 1 {
+		_ = w.Close()
+		t.Fatalf("state after concurrent append: seq=%d records=%d", w.LastWALSequence(), w.RecordCount())
+	}
+	records, err := w.ReadAllRecords()
+	if err != nil {
+		_ = w.Close()
+		t.Fatalf("ReadAllRecords: %v", err)
+	}
+	if len(records) != 1 || records[0].WALSequence != 1 || !reflect.DeepEqual(records[0].Batch, batch) {
+		_ = w.Close()
+		t.Fatalf("records = %+v, want single seq 1 batch", records)
+	}
+	if next, err := w.NextSequence(); err != nil || next != 2 {
+		_ = w.Close()
+		t.Fatalf("NextSequence after concurrent winner = %d, %v; want 2, nil", next, err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	oneRecord := strictRecordForTest(t, 1, batch)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat WAL: %v", err)
+	}
+	if info.Size() != int64(len(oneRecord)) {
+		t.Fatalf("WAL size = %d want exactly one frame %d bytes", info.Size(), len(oneRecord))
+	}
+	reopened, err := OpenStrict(path)
+	if err != nil {
+		t.Fatalf("reopen strict WAL: %v", err)
+	}
+	defer reopened.Close()
+	reopenedRecords, err := reopened.ReadAllRecords()
+	if err != nil {
+		t.Fatalf("reopened ReadAllRecords: %v", err)
+	}
+	if len(reopenedRecords) != 1 || reopenedRecords[0].WALSequence != 1 {
+		t.Fatalf("reopened records = %d, want 1 seq 1", len(reopenedRecords))
+	}
+}
+
+// TestAppendExpectedFailureModes verifies write, short-write and fsync failure
+// injection at the package-internal writeFn/syncFn boundary: the failing call
+// returns ErrWriteFailed/ErrSyncFailed without advancing sequence or records,
+// and the instance becomes unusable for later appends. These are simulated
+// function-level faults, not real disk faults.
 func TestAppendExpectedFailureModes(t *testing.T) {
 	t.Run("write_failure", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
+		w := openStrictWALForTest(t, path)
 		defer w.Close()
 		w.writeFn = func([]byte) (int, error) { return 0, errors.New("injected write failure") }
 		if _, err := w.AppendExpected(1, simpleStrictBatch(1)); !errors.Is(err, ErrWriteFailed) {
@@ -155,7 +243,7 @@ func TestAppendExpectedFailureModes(t *testing.T) {
 
 	t.Run("short_write_failure", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
+		w := openStrictWALForTest(t, path)
 		defer w.Close()
 		orig := w.writeFn
 		w.writeFn = func(p []byte) (int, error) {
@@ -172,7 +260,7 @@ func TestAppendExpectedFailureModes(t *testing.T) {
 
 	t.Run("fsync_failure", func(t *testing.T) {
 		path := newTestWALPath(t)
-		w := openWAL(t, path)
+		w := openStrictWALForTest(t, path)
 		defer w.Close()
 		w.syncFn = func() error { return errors.New("injected fsync failure") }
 		if _, err := w.AppendExpected(1, simpleStrictBatch(1)); !errors.Is(err, ErrSyncFailed) {
@@ -187,9 +275,11 @@ func TestAppendExpectedFailureModes(t *testing.T) {
 	})
 }
 
+// TestNextSequenceClosedAndExhausted verifies NextSequence reports
+// ErrSequenceOutOfOrder at MaxUint64 and ErrClosed after Close.
 func TestNextSequenceClosedAndExhausted(t *testing.T) {
 	path := newTestWALPath(t)
-	w := openWAL(t, path)
+	w := openStrictWALForTest(t, path)
 	if got, err := w.NextSequence(); err != nil || got != 1 {
 		t.Fatalf("NextSequence = %d, %v; want 1, nil", got, err)
 	}
