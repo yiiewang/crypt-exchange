@@ -3,16 +3,16 @@
 ## 阶段概览（面向人）
 
 - 本阶段目标：修复 Stage 3.6 最终实施审查 `STAGE3-6_IMPLEMENTATION_REVIEW_FINAL_FZ_V1.md` 遗留的 5 项 MINOR + 3 项 INFO（均非阻断：测试断言精度、报告计数与措辞）。
-- 当前进度：已完成全部可整改项并通过独立复审（PASS，0 BLOCKING）；复审 NEW-01（子测试嵌套）已修正，NEW-02/NEW-03 已登记修正；`go test ./... -count=1`、`go vet`、race 子集与 `git diff --check` 全部 PASS。
-- 用户需要做什么：确认验收；Commit/Push 需另行授权（当前未提交）。
-- 未决问题 / 风险：INFO-02/INFO-03 为 Reviewer 说明性条目，无需改动；尚无阶段正式基线。
+- 当前进度：已验收并冻结阶段基线 `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`（`REM-04`）；独立复审 PASS（0 BLOCKING）；验证全部 PASS。
+- 用户需要做什么：无需操作。
+- 未决问题 / 风险：INFO-02/INFO-03 为说明性条目；无阻断。
 
 ## Manifest 元数据
 
 - Project：crypt-exchange
 - Stage / Sub-stage：Stage 3.8 Stage 3.6 遗留项整改（`stage3-8`）
 - Stage ID：`stage3-8`
-- Manifest Version：V2
+- Manifest Version：V3
 - Maintainer：Maintainer agent（当前会话）
 - Task ID：`PE-S36-MINOR-REMEDIATION-001`
 - Created At：2026-12-24（精确时刻 `UNKNOWN`）
@@ -23,8 +23,10 @@
 
 | Deliverable ID | Stage ID | Task ID | Artifact Type | Artifact Name | Relative Path | Owner Role | Version | Status |
 |---|---|---|---|---|---|---|---|---|
-| REM-01 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | IMPLEMENTATION_REPORT | Stage 3.6 遗留 MINOR/INFO 整改报告 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/implementation-reports/STAGE3-8_IMPLEMENTATION_REPORT_MINOR_REMEDIATION.md` | Implementer | V2 | SUBMITTED |
-| REM-02 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | IMPLEMENTATION_REVIEW | 遗留项整改独立审查报告 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/review-reports/STAGE3-8_IMPLEMENTATION_REVIEW_MINOR_REMEDIATION.md` | Reviewer | V1 | VERIFIED |
+| REM-01 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | IMPLEMENTATION_REPORT | Stage 3.6 遗留 MINOR/INFO 整改报告 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/implementation-reports/STAGE3-8_IMPLEMENTATION_REPORT_MINOR_REMEDIATION.md` | Implementer | V2 | ACCEPTED |
+| REM-02 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | IMPLEMENTATION_REVIEW | 遗留项整改独立审查报告 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/review-reports/STAGE3-8_IMPLEMENTATION_REVIEW_MINOR_REMEDIATION.md` | Reviewer | V1 | ACCEPTED |
+| REM-03 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | DECISION_RECORD | Stage 3.8 验收与基线冻结授权 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/decisions/STAGE3-8_DECISION_RECORD_STAGE_ACCEPTANCE_BASELINE.md` | Maintainer | V1 | ACCEPTED |
+| REM-04 | stage3-8 | PE-S36-MINOR-REMEDIATION-001 | BASELINE | Stage 3.8 阶段基线记录 | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/baseline/STAGE3-8_BASELINE_STAGE_CLOSURE.md` | Maintainer | V1 | BASELINED |
 
 ## 产物详情
 
@@ -42,7 +44,7 @@
 - Completion Criteria：逐项关闭情况、实际命令结果与哈希、未覆盖项
 - Owner Role：Implementer
 - Version：`V2`
-- Status：`SUBMITTED`
+- Status：`ACCEPTED`
 - Depends On：用户 2026-12-24 选择「修全部 Stage 3.6 遗留项」（AskUserQuestion）
 - Review Reference：`REM-02`（PASS，0 BLOCKING）
 - Acceptance Reference：待用户验收
@@ -67,7 +69,7 @@
 - Completion Criteria：独立性声明、逐项关闭表、问题分级、结论与证据
 - Owner Role：Reviewer（独立）
 - Version：`V1`
-- Status：`VERIFIED`
+- Status：`ACCEPTED`
 - Depends On：`REM-01`
 - Review Reference：不适用
 - Acceptance Reference：待用户验收
@@ -100,3 +102,4 @@
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 新建本阶段 Manifest 与整改产物登记 | 用户 2026-12-24 授权修复 Stage 3.6 全部遗留项 | Stage 3.8 治理记录 | 用户授权 |
 | V2 | 2026-12-24 | 登记 REM-02 独立审查报告（PASS）；更新 REM-01 为 V2；补全变更文件哈希表（含 BASELINE/STAGES/审查报告） | 独立复审完成并修 NEW-01/02/03 | 本文件产物登记 | 独立复审 PASS；待用户验收 |
+| V3 | 2026-12-24 | 登记 REM-03 验收/基线授权与 REM-04 阶段基线（`BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`）；REM-01/REM-02 标记 ACCEPTED；更新阶段概览 | 用户 2026-12-24 验收并授权冻结基线 | 本文件状态与登记 | 用户验收授权 |

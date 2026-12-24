@@ -16,7 +16,7 @@
 | 当前仓库根目录 | `/data/workspace/crypt-exchange` |
 | 当前主开发分支 | `dev` |
 | Stage 3 设计分支 | `stage3-design`，当前检出分支 |
-| 当前开发阶段 | Stage 3.1/3.2/3.3/3.4/3.5 已本地提交（`fa1a947`/`d4187e4`/`8ab1476`/`4919beb`/`dde668f`，未 Push）并经用户最终验收闭合（2026-12-19）；Stage 3.6 实施进行中（`wal.OpenStrict`、`ledger` 游标/幂等/Genesis/CXS3 Snapshot 基础切片已有未提交代码与测试；Apply 游标/幂等接线、3.4 兼容分支移除与 matching Planner 幂等元数据已完成；管理命令 Planner、engine/HTTP 切换与 Recovery 未完成，未验收）；在线 `commitBatch` 未切换 |
+| 当前开发阶段 | Stage 3.1～3.6 已实现、用户验收并提交（Stage 3.6 最终验收 2026-12-24，基线 `BL-STAGE3-6-INTEGRATION-2026-12-24`，主提交 `62de503` 已推送 `origin/stage3-design`）；Stage 3.7 文档迁移与 Stage 3.8 遗留项整改已验收并冻结阶段基线；在线路径已切换为 Candidate Apply + AppendExpected + 严格恢复 + CXS3 Snapshot |
 | 项目性质 | 学习、研究、演示交易基础设施 |
 | 最终目标 | 构建可验证、可恢复、具备工程说服力的 Go 交易系统 |
 
@@ -52,7 +52,7 @@ flowchart TD
     P --> Q[只读查询 / 返回结果]
 ~~~
 
-> 上图只描述当前运行基线，不代表 Stage 3 资金账务架构已经实现。Account、Asset、Balance、Journal、Posting、Reservation、Control 等资金状态在当前 `domain.StateStore` 中尚不存在。
+> 上图为运行基线示意；Stage 3 资金账务架构（`ledger` 包：Account、Asset、Balance、Journal、Posting、Reservation、Settlement、Control、Cursors、IdempotencyIndex 等）已实现并接入 Engine；当前实际状态以 `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 与代码为准。
 
 ## 4. 核心架构原则
 
@@ -72,16 +72,16 @@ flowchart TD
 ```text
 候选 EventBatch 校验
        ↓
-WAL Append + fsync
+WAL AppendExpected + fsync
        ↓
-ApplyBatch
+ledger.ApplyBatch（返回新 Candidate）
        ↓
-原子发布 StateStore
+原子发布同一 Candidate
        ↓
 返回结果
 ```
 
-不要把 Stage 3 目标态中的 `Candidate Apply → AppendExpected → 发布同一 Candidate` 语义错误套用到当前运行基线。当前运行基线仍使用直接 Append 流程；`AppendExpected` 已作为 WAL 层能力部分实现，但在线 Engine 尚未接入，旧 Append/旧 Codec 路径按用户 2026-12-19 决策登记为规格 §3.4 过渡例外，后续与在线切换一起移除；切换仍属后续阶段。
+Stage 3.6 已完成在线切换：旧 Append/旧 Codec/旧 WAL 测试路径已退场，启动恢复使用 `wal.OpenStrict` 严格打开与 Snapshot 校验；任何持久化/状态不确定时按 fail-stop 处理，不包装为业务拒绝。
 
 ## 5. 阶段进度
 
@@ -115,7 +115,7 @@ ApplyBatch
 5. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/test-plans/STAGE3_TEST_PLAN_ACCOUNT_LEDGER_V1.md`
 6. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/review-reports/STAGE3_DESIGN_REVIEW_ARCHITECTURE_CONSISTENCY_V1.md`
 
-现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2、Stage 3.3 与 Stage 3.4 首版已按规格实施并经用户最终验收闭合（2026-12-19）；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合；Stage 3.6 实施进行中（基础切片已完成并测试通过，未验收、未 Commit）；实际状态以 `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 为准。
+现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2、Stage 3.3 与 Stage 3.4 首版已按规格实施并经用户最终验收闭合（2026-12-19）；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合；Stage 3.6 已实现、用户验收并记录基线（2026-12-24，`BL-STAGE3-6-INTEGRATION-2026-12-24`）；Stage 3.7 文档迁移与 Stage 3.8 遗留项整改已验收并冻结阶段基线；实际状态以 `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 为准。
 
 ### 5.3 后续路线建议（历史建议，不代表已授权）
 
@@ -124,7 +124,7 @@ ApplyBatch
 3. Stage 3.3 — Journal / Ledger：首版实现完成（`ledger` 包：Journal/Posting/Credit、模拟入账 Batch、用户/系统余额投影），已本地提交 `8ab1476`、未 Push，并经用户最终验收（2026-12-19）闭合。
 4. Stage 3.4 — Reservation：首版实现完成（`ledger` 包：Reservation/ReservationEntry、Funding/Cancel 模板、Consumed/Released/Cancel、`Balance.Reserved` 汇总），已本地提交 `4919beb`、未 Push，并经用户最终验收（2026-12-19）闭合。
 5. Stage 3.5 — Funded Order / Settlement：首版实现完成（`ledger` 交易状态与 Settlement Apply + `matching` Planner），已本地提交 `dde668f`、未 Push，并经用户最终验收（2026-12-19）闭合。
-6. Stage 3.6 — Recovery / Integration：规格已确认用于实现（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/design/STAGE3-6_DESIGN_IMPLEMENTATION_SPEC_V1.md`），基础切片（`wal.OpenStrict`、`ledger` Cursors/Idempotency/RequestHash/Genesis/CXS3 Snapshot）已有未提交代码与测试；Apply 游标/幂等接线、3.4 兼容分支移除与 matching Planner 幂等元数据已完成；管理命令 Planner、engine/HTTP 切换与 Recovery 待实施，未验收；无迁移目标。
+6. Stage 3.6 — Recovery / Integration：已实现并用户验收（2026-12-24），主提交 `62de503`（基线 `BL-STAGE3-6-INTEGRATION-2026-12-24`）；包含 `wal.OpenStrict` 严格恢复、`ledger` Cursors/Idempotency/RequestHash/Genesis/CXS3 Snapshot、管理/资金 Planner、engine/HTTP 切换、旧路径退场与 FZ-01～FZ-11 最终验收测试。后续 Stage 3.7 文档迁移与 Stage 3.8 遗留 MINOR/INFO 整改已验收并冻结阶段基线。
 
 ## 6. 角色与审查机制（支持多 agent 分工）
 
@@ -195,13 +195,13 @@ ApplyBatch
 
 ## 10. 当前已知上下文
 
-- 当前分支为 `stage3-design`，HEAD 为 `dde668f`（Stage 3.5 提交），比 `origin/stage3-design` 领先 7 个提交；Stage 3.6 规格与基础实现位于未提交工作区（`wal/open_strict.go`、`ledger/cursor.go`、`ledger/idempotency.go`、`ledger/snapshot.go` 等），尚未验收。
+- 当前分支为 `stage3-design`；Stage 3.6 实现已验收并提交（`62de503`）；Stage 3.7 目录规范化与 Stage 3.8 遗留项整改已验收/提交并推送 `origin/stage3-design`（以 `git log` 为准）；工作区应保持干净，实际状态以 `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 为准。
 - Stage 3.1 已由 `fa1a947` 本地提交并经用户最终验收（2026-12-19）闭合；payload DTO 与 `AssetID` 校验已修正，旧 Append/旧 Codec 按 §3.4 登记为过渡例外。
 - Stage 3.2 首版实现新增 `ledger` 包：Account/Asset/SystemControl、Clone/不变量与 `ApplyBatch`；Balance 仍为空投影；未修改 `domain`/`engine`/`wal`；已本地提交 `d4187e4`、未 Push，并经用户最终验收（2026-12-19）闭合。
-- 全量测试、race、vet 与 `git diff --check` 已实际通过，`ledger` 覆盖率 54.5%、`matching` 覆盖率 79.9%；Stage 3.3 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `8ab1476`；Stage 3.4 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `4919beb`；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `dde668f`；Stage 3.6 基础实现完成（`wal.OpenStrict`、Codec 标识约束、`ledger` Cursors/IdempotencyIndex/RequestHash/Genesis 配置一致性、CXS3 Snapshot 编解码与原子保存，测试通过）；管理命令 Planner、engine/HTTP 切换、Recovery 与 Migration 仍未完成；在线 `commitBatch` 切换未做。
+- 最新验证：`go test ./... -count=1`、`go vet ./...`、race 子集与 `git diff --check` 通过（覆盖率以实际运行输出为准，非门槛）；Stage 3.6 最终验收基线 `BL-STAGE3-6-INTEGRATION-2026-12-24`；Stage 3.7 文档迁移基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`；Stage 3.8 阶段基线 `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`。
 - `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/retrospective/STAGE3_RETROSPECTIVE_MIGRATION_DESIGN_ARCHIVED_V1.md`、`.project-execution/stages/2026-12-18_stage3-1-protocol-schema-wal/implementation-reports/STAGE3-1_IMPLEMENTATION_REPORT_VERSIONED_PROTOCOL_ARCHIVED_V1.md`、`.project-execution/stages/2026-12-18_stage3-1-protocol-schema-wal/retrospective/STAGE3-1_RETROSPECTIVE_SPEC_CLOSURE_ARCHIVED_V1.md` 均为历史归档，不是现行契约或验收证据。
 - `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 记录当前代码、测试和工作区真实状态；`.project-execution/architecture/ARCHITECTURE_DECISIONS.md` 记录现行决策。
-- `README.md` 仍为早期项目描述，与当前架构不一致；修正需要单独授权。
+- `README.md` 已与当前实现同步（目录结构、提交协议、运行/测试方式、HTTP API 与治理入口）。
 - 2026-12-22 起取消「无独立审查者 / 单一 agent」限制，支持多 agent 角色分工与独立审查；同一 agent 自审仍须标注非独立；用户保留最终验收权。
 
 **最重要的原则：先理解，再设计；先验证，再实施；未经授权，不扩大范围；交易正确性优先。**

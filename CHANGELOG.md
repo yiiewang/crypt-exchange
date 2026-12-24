@@ -31,6 +31,7 @@
 - 新增 `.project-execution/project-management/STAGES.md` 阶段索引（11 行，`Stage ID → YYYY-MM-DD_<topic-slug> 目录 → 状态/基线 → Manifest`），并按 project-execution 标准落地 Stage 3.7 治理记录：`DM-20` 验收与基线冻结授权、`DM-21` 阶段基线记录 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`。
 
 ### Changed
+- 同步 `README.md` 与 `AGENTS.md` 至当前实现（Candidate Apply/AppendExpected 提交协议、严格 Codec/WAL、CXS3 Snapshot、账务/幂等/Planner 能力、运行与测试方式、目录结构与工程治理入口）；更新 `STAGES.md`/`BASELINE.md` 登记 Stage 3.8 验收与阶段基线 `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`，补充后续验证/部署评估说明。
 - 按 project-execution 标准重整 `.project-execution/` 工程产物：11 个阶段目录迁移为 `.project-execution/stages/YYYY-MM-DD_<topic-slug>/` 布局，`DELIVERABLE_MANIFEST.md` 重命名为 `MANIFEST.md`，活跃文件旧布局路径 646 次前缀替换 + 13 个迁移注记改指现行设计 §3.2 + Manifest 12 处已删除 V1～V3 副本路径改为非路径文字；`BASELINE.md`、`DM-05`、`DM-06` 原地修订（首屏摘要 + `## 变更记录`，`DM-05`/`DM-06` Version V2）；历史快照与白名单文件（Stage 3.6 基线记录、Retrospective Manifest、`DM-18` 等）保持字节不变；按用户决定不补建 10 个历史阶段 `MANIFEST.md`，历史 72 个迁移文档不回填首屏摘要/变更记录；Stage 3.7 补做 `DM-18` V2 增量复审（PASS）并冻结阶段基线。
 - 完成代码层去版本化收敛：删除 `SchemaVersionV1`、`schemaVersion`、事件/批次/幂等结果/Snapshot/WAL payload 中的版本字段及全部版本校验；删除 V2 DTO、双 Codec、版本分派、V2 写入入口和 `ScanRecords`/`ReadAllRecords`，WAL 收敛为单一 `EventBatch` 读写路径；幂等请求哈希去掉 `v1|` 前缀，Snapshot header 第五字节改为保留零值。
 - Engine 启动恢复改为优先加载 `<walPath>.snapshot` 校验并恢复 StateStore，再仅重放 Snapshot 之后的 WAL 记录；无 Snapshot 时保持全量 WAL Replay；Snapshot 市场规格与 Engine 配置不一致或 Snapshot 序号超过 WAL 最新序号时启动失败。
