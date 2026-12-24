@@ -3,16 +3,16 @@
 ## 阶段概览（面向人）
 
 - 本阶段目标：把原 `docs/` 工程文档迁移到 `.project-execution/`，并让产物目录、Manifest/索引与引用符合新版 project-execution skill。
-- 当前进度：2026-12-24 已按用户「直接改」授权完成 L3 目录规范化重整：11 个阶段目录迁移为 `YYYY-MM-DD_<topic-slug>`、本文件由 `DELIVERABLE_MANIFEST.md` 重命名为 `MANIFEST.md`、活跃引用 646 次前缀替换 + 13 个迁移注记目标替换、12 处已删除副本路径文字化、新建 `STAGES.md`；按用户决定不补建 10 个历史阶段 `MANIFEST.md`、历史文档不回填首屏摘要/变更记录。
-- 用户需要做什么：查看实施报告与验证结果；Commit/Push/部署仍未授权。
-- 未决问题 / 风险：`DM-18` 增量复审被用户决定跳过；旧 `_V1` 后缀历史文件保持原名；外部路径引用 `UNKNOWN`。
+- 当前进度：2026-12-24 已完成 L3 目录规范化重整、补做 `DM-18` V7 增量复审（V2，PASS，0 BLOCKING）并获用户验收通过（`DM-20`）；阶段基线已冻结：`BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（`DM-21`）。
+- 用户需要做什么：无需操作；Commit/Push/部署仍未授权（本次验收不含提交）。
+- 未决问题 / 风险：复审残留 N-04～N-06 非阻断项（`DM-17` 重复围栏、`DM-05` 历史占位措辞、脚本输出描述）待可选修正；按用户决定不补建 10 个历史阶段 `MANIFEST.md`；历史文档不回填首屏摘要；外部路径引用 `UNKNOWN`。
 
 ## Manifest 元数据
 
 - Project：crypt-exchange
 - Stage / Sub-stage：Stage 3.7 文档迁移任务（独立治理任务，非原路线图功能阶段）
 - Stage ID：`stage3-7`
-- Manifest Version：V2
+- Manifest Version：V3
 - Maintainer：Maintainer agent（当前会话）
 - Task ID：`PE-DOC-MIGRATION-001` Rev 1
 - Created At：2026-12-24（精确时刻 `UNKNOWN`）
@@ -27,8 +27,8 @@
 | DM-02 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN | 文档迁移设计 | 已删除（原 V1 副本，2026-12-24 用户授权删除并合并至当前权威文件；见 ## 变更记录） | Designer | V1 | ARCHIVED |
 | DM-03 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN_REVIEW | 文档迁移设计独立审查报告 | `.project-execution/stages/2026-12-24_document-migration/review-reports/STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION_V1.md` | Reviewer | V1 | VERIFIED |
 | DM-04 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | 文档迁移范围决策与任务授权（设计阶段） | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_DOCUMENT_MIGRATION_SCOPE_V1.md` | Maintainer | V1 | VERIFIED |
-| DM-05 | stage3-7 | PE-DOC-MIGRATION-001 | IMPLEMENTATION_REPORT | 文档迁移实施报告 | `.project-execution/stages/2026-12-24_document-migration/implementation-reports/STAGE3-7_IMPLEMENTATION_REPORT_DOCUMENT_MIGRATION_V1.md` | Implementer | V2 | SUBMITTED |
-| DM-06 | stage3-7 | PE-DOC-MIGRATION-001 | BASELINE | 文档迁移基线变更记录 | `.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_DOCUMENT_MIGRATION_V1.md` | Maintainer | V2 | SUBMITTED |
+| DM-05 | stage3-7 | PE-DOC-MIGRATION-001 | IMPLEMENTATION_REPORT | 文档迁移实施报告 | `.project-execution/stages/2026-12-24_document-migration/implementation-reports/STAGE3-7_IMPLEMENTATION_REPORT_DOCUMENT_MIGRATION_V1.md` | Implementer | V2 | ACCEPTED |
+| DM-06 | stage3-7 | PE-DOC-MIGRATION-001 | BASELINE | 文档迁移基线变更记录 | `.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_DOCUMENT_MIGRATION_V1.md` | Maintainer | V2 | ACCEPTED |
 | DM-07 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | 设计审查裁定与设计修订授权 | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_DESIGN_REVIEW_RULING_V1.md` | Maintainer | V1 | VERIFIED |
 | DM-08 | stage3-7 | PE-DOC-MIGRATION-001 | DISCOVERY | 文档迁移盘点清单 | 已删除（原 V2 副本，2026-12-24 用户授权删除并合并至当前权威文件；见 ## 变更记录） | Designer | V2 | ARCHIVED |
 | DM-09 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN | 文档迁移设计 | 已删除（原 V2 副本，2026-12-24 用户授权删除并合并至当前权威文件；见 ## 变更记录） | Designer | V2 | ARCHIVED |
@@ -38,10 +38,12 @@
 | DM-13 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN_REVIEW | 文档迁移设计 V3 独立审查报告 | `.project-execution/stages/2026-12-24_document-migration/review-reports/STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION_V3.md` | Reviewer | V3 | VERIFIED |
 | DM-14 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | 文档迁移执行授权（L3） | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_DOCUMENT_MIGRATION_EXECUTION_V1.md` | Maintainer | V1 | VERIFIED |
 | DM-15 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | 新版 skill 适配与迁移重设计决策 | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_SKILL_UPDATE_REDESIGN_V1.md` | Maintainer | V1 | VERIFIED |
-| DM-16 | stage3-7 | PE-DOC-MIGRATION-001 | DISCOVERY | 文档迁移盘点清单（单文件权威） | `.project-execution/stages/2026-12-24_document-migration/discovery/STAGE3-7_DISCOVERY_DOCUMENT_MIGRATION_INVENTORY.md` | Designer | V7 | UNDER_REVIEW |
-| DM-17 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN | 文档迁移设计（新规范布局适配，单文件权威） | `.project-execution/stages/2026-12-24_document-migration/design/STAGE3-7_DESIGN_DOCUMENT_MIGRATION.md` | Designer | V7 | UNDER_REVIEW |
-| DM-18 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN_REVIEW | 文档迁移设计独立审查报告 | `.project-execution/stages/2026-12-24_document-migration/review-reports/STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md` | Reviewer | V1 | VERIFIED |
+| DM-16 | stage3-7 | PE-DOC-MIGRATION-001 | DISCOVERY | 文档迁移盘点清单（单文件权威） | `.project-execution/stages/2026-12-24_document-migration/discovery/STAGE3-7_DISCOVERY_DOCUMENT_MIGRATION_INVENTORY.md` | Designer | V7 | ACCEPTED |
+| DM-17 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN | 文档迁移设计（新规范布局适配，单文件权威） | `.project-execution/stages/2026-12-24_document-migration/design/STAGE3-7_DESIGN_DOCUMENT_MIGRATION.md` | Designer | V7 | ACCEPTED |
+| DM-18 | stage3-7 | PE-DOC-MIGRATION-001 | DESIGN_REVIEW | 文档迁移设计独立审查报告 | `.project-execution/stages/2026-12-24_document-migration/review-reports/STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md` | Reviewer | V2 | ACCEPTED |
 | DM-19 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | L3 产物目录重整执行授权 | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_DOCUMENT_MIGRATION_REORG_EXECUTION.md` | Maintainer | V1 | VERIFIED |
+| DM-20 | stage3-7 | PE-DOC-MIGRATION-001 | DECISION_RECORD | Stage 3.7 验收与基线冻结授权 | `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_STAGE_ACCEPTANCE_BASELINE.md` | Maintainer | V1 | ACCEPTED |
+| DM-21 | stage3-7 | PE-DOC-MIGRATION-001 | BASELINE | Stage 3.7 文档迁移阶段基线记录 | `.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_STAGE_CLOSURE.md` | Maintainer | V1 | BASELINED |
 
 ## 产物详情
 
@@ -159,15 +161,15 @@
 - Completion Criteria：逐项记录实际变更与验证输出；未执行或无法证明项标 `UNKNOWN` / `NOT COVERED`
 - Owner Role：Implementer
 - Version：`V2`
-- Status：`SUBMITTED`
+- Status：`ACCEPTED`
 - Depends On：`DM-09`、`DM-10`、`DM-06`、用户 L3 迁移执行授权
-- Review Reference：待独立实施审查任务（如适用）
-- Acceptance Reference：待用户验收
+- Review Reference：`DM-18`（V2 增量复审一并核对实施结果）
+- Acceptance Reference：`DM-20`
 - Supersedes：`无`
 - Superseded By：`无`
 - Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
 - Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
-- Blockers / Notes：2026-12-24 已按 `DM-19` 原地替换为最终实施报告（Version V2，保留原名 `_V1.md`）；验证输出见报告 §4
+- Blockers / Notes：2026-12-24 已按 `DM-19` 原地替换为最终实施报告（Version V2，保留原名 `_V1.md`）；验证输出见报告 §4；用户验收通过（`DM-20`）；复审残留 N-05 提及文内保留 `PROVISIONAL` 历史说明
 - Legacy / Origin：无
 
 ### DM-06
@@ -183,16 +185,16 @@
 - Expected Format：Markdown 基线变更记录
 - Completion Criteria：具备 Baseline ID/Migration ID、冻结/授权依据、纳入产物路径/版本/哈希、差异分类、追溯与未覆盖项；不删除/不改写原基线标识与历史版本关系
 - Owner Role：Maintainer
-- Version：`V1`
-- Status：`IN_PROGRESS`
+- Version：`V2`
+- Status：`ACCEPTED`
 - Depends On：`DM-09`、`DM-10`、用户 L3 迁移执行授权
-- Review Reference：不适用（如用户要求可另立独立审查）
-- Acceptance Reference：待用户验收
+- Review Reference：`DM-18`（V2 增量复审一并核对实施结果）
+- Acceptance Reference：`DM-20`
 - Supersedes：`无`（新增迁移基线变更记录，不替代 `BL-STAGE3-6-INTEGRATION-2026-12-24`）
 - Superseded By：`无`
 - Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
 - Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
-- Blockers / Notes：2026-12-24 已原地修订为 Version V2（新增首屏摘要、§9 第二次迁移记录与哈希矩阵、§10 验证摘要、变更记录）；保留首次迁移矩阵/白名单/对账表与历史 SHA；不改变原基线标识
+- Blockers / Notes：2026-12-24 已原地修订为 Version V2（新增首屏摘要、§9 第二次迁移记录与哈希矩阵、§10 验证摘要、变更记录）；保留首次迁移矩阵/白名单/对账表与历史 SHA；不改变原基线标识；用户验收通过（`DM-20`）
 - Legacy / Origin：无
 
 ### DM-07
@@ -434,15 +436,15 @@
 - Completion Criteria：覆盖全部迁移对象与实际当前位置；每行含模板字段；只读核实文件存在；不改动任何现有文件；对齐 2026-12-24 15:35 skill 更新
 - Owner Role：Designer
 - Version：`V7`
-- Status：`UNDER_REVIEW`
+- Status：`ACCEPTED`
 - Depends On：`DM-15`、`DM-11`（历史输入）
-- Review Reference：`DM-18`（设计审查时一并核对）
-- Acceptance Reference：用户设计批准（待定）
+- Review Reference：`DM-18`（V2 增量复审 PASS）
+- Acceptance Reference：`DM-20`（用户验收与基线冻结授权）
 - Supersedes：`无`（单文件权威；历史 V1～V4 副本已于 2026-12-24 按用户授权删除，内容变更见文档 `## 变更记录`）
 - Superseded By：`无`
 - Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
 - Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
-- Blockers / Notes：已按 15:51 skill 收敛为无版本号单文件并按 `DM-18` FAIL 意见修复（文档内 Version V7，含首屏摘要与 `## 变更记录`）；待 `DM-18` 增量复审
+- Blockers / Notes：已按 15:51 skill 收敛为无版本号单文件并按 `DM-18` FAIL 意见修复（文档内 Version V7）；`DM-18` V2 增量复审关闭 B-01/B-02 与 N-01～N-03（PASS，0 BLOCKING）；用户验收通过（`DM-20`）
 - Legacy / Origin：无
 
 ### DM-17
@@ -459,15 +461,15 @@
 - Completion Criteria：目标/非目标/范围/现状差距/目标目录与逐文件映射/引用改写/Manifest 与 STAGES/首屏摘要策略/基线追溯/步骤/验证/回滚/风险/UNKNOWN 完整可执行；对齐 2026-12-24 15:35 skill 更新（原地修订、变更记录、基线快照不锁定）；不改动任何现有文件
 - Owner Role：Designer
 - Version：`V7`
-- Status：`UNDER_REVIEW`
+- Status：`ACCEPTED`
 - Depends On：`DM-15`、`DM-16`、`DM-12`（历史输入）
-- Review Reference：`DM-18`
-- Acceptance Reference：用户设计批准（待定）
+- Review Reference：`DM-18`（V2 增量复审 PASS）
+- Acceptance Reference：`DM-20`（用户验收与基线冻结授权）
 - Supersedes：`无`（单文件权威；历史 V1～V4 副本已于 2026-12-24 按用户授权删除，内容变更见文档 `## 变更记录`）
 - Superseded By：`无`
 - Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
 - Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
-- Blockers / Notes：已按 15:51 skill 收敛为无版本号单文件并按 `DM-18` FAIL 意见修复（文档内 Version V7，含首屏摘要与 `## 变更记录`）；待 `DM-18` 增量复审
+- Blockers / Notes：已按 15:51 skill 收敛为无版本号单文件并按 `DM-18` FAIL 意见修复（文档内 Version V7）；`DM-18` V2 增量复审关闭 B-01/B-02 与 N-01～N-03（PASS，0 BLOCKING）；残留 N-04（重复代码围栏）与 N-06（脚本输出描述）非阻断；用户验收通过（`DM-20`）
 - Legacy / Origin：无
 
 ### DM-18
@@ -483,16 +485,16 @@
 - Expected Format：Markdown 审查报告（含首屏摘要；PASS / CONDITIONAL PASS / FAIL / INSUFFICIENT EVIDENCE）
 - Completion Criteria：独立声明、输入版本/证据、问题分级（BLOCKING/NON-BLOCKING）、结论与前置条件；仅创建本报告
 - Owner Role：Reviewer（独立）
-- Version：`V1`
-- Status：`VERIFIED`
+- Version：`V2`
+- Status：`ACCEPTED`
 - Depends On：`DM-16`、`DM-17`
 - Review Reference：不适用
-- Acceptance Reference：`DM-15`
-- Supersedes：`无`（独立审查报告）
+- Acceptance Reference：`DM-20`
+- Supersedes：`无`（独立审查报告；V2 为原地增量复审）
 - Superseded By：`无`
 - Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
 - Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
-- Blockers / Notes：报告 196 行；审查结论 FAIL（2 BLOCKING / 3 NON-BLOCKING）；需修订 `DM-16`/`DM-17` 后增量复审
+- Blockers / Notes：V1 结论 FAIL（2 BLOCKING / 3 NON-BLOCKING）；2026-12-24 原地追加 V2 增量复审（独立 Reviewer，输入 DM-16/DM-17 V7），结论 PASS（0 BLOCKING）；残留 N-04～N-06 非阻断；用户验收通过（`DM-20`）
 - Legacy / Origin：无
 
 ### DM-19
@@ -520,13 +522,62 @@
 - Blockers / Notes：用户 2026-12-24 直接批准并授权 L3 执行（直接改；不回填历史首屏摘要；不补建历史 MANIFEST）；`DM-18` 增量复审被用户决定跳过
 - Legacy / Origin：无
 
+### DM-20
+
+- Deliverable ID：`DM-20`
+- Stage ID：`stage3-7`
+- Task ID：`PE-DOC-MIGRATION-001` Rev 1
+- Agent Task ID：无
+- Artifact Type：`DECISION_RECORD`
+- Artifact Name：Stage 3.7 验收与基线冻结授权
+- Purpose：记录用户 2026-12-24 验收通过 Stage 3.7 并授权冻结阶段基线
+- Relative Path：`.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_STAGE_ACCEPTANCE_BASELINE.md`
+- Expected Format：Markdown（Decision Record + Task Authorization 字段）
+- Completion Criteria：用户验收结论、基线冻结授权、未授权事项（Commit/Push）完整
+- Owner Role：Maintainer
+- Version：`V1`
+- Status：`ACCEPTED`
+- Depends On：`DM-18`（V2 PASS）
+- Review Reference：不适用（本文件即用户决定记录）
+- Acceptance Reference：不适用（本文件即验收记录）
+- Supersedes：`无`
+- Superseded By：`无`
+- Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
+- Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
+- Blockers / Notes：无
+- Legacy / Origin：无
+
+### DM-21
+
+- Deliverable ID：`DM-21`
+- Stage ID：`stage3-7`
+- Task ID：`PE-DOC-MIGRATION-001` Rev 1
+- Agent Task ID：无
+- Artifact Type：`BASELINE`
+- Artifact Name：Stage 3.7 文档迁移阶段基线记录
+- Purpose：登记阶段基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24` 的验收依据、纳入产物版本与哈希快照
+- Relative Path：`.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_STAGE_CLOSURE.md`
+- Expected Format：Markdown 基线记录
+- Completion Criteria：Baseline ID、验收/授权依据、产物清单版本与哈希、与历史基线关系完整
+- Owner Role：Maintainer
+- Version：`V1`
+- Status：`BASELINED`
+- Depends On：`DM-20`
+- Review Reference：不适用
+- Acceptance Reference：`DM-20`
+- Supersedes：`无`
+- Superseded By：`无`
+- Created At：`2026-12-24`（精确时刻 `UNKNOWN`）
+- Updated At：`2026-12-24`（精确时刻 `UNKNOWN`）
+- Blockers / Notes：不替代功能基线 `BL-STAGE3-6-INTEGRATION-2026-12-24`
+- Legacy / Origin：无
+
 ## 阶段状态
 
-- 当前阶段：2026-12-24 已按用户「直接改」授权完成 L3 目录规范化重整（11 个日期主题阶段目录、活跃引用改写、`MANIFEST.md` 改名、新建 `STAGES.md`、`DM-05`/`DM-06` 原地修订为 V2）；`DM-18` 增量复审按用户决定跳过。
-- 用户决定：2026-12-24 选择「直接改」：批准按 V7 设计直接执行 L3 目录重整；历史 72 个迁移文件默认不回填首屏摘要/变更记录；不补建 10 个历史阶段 `MANIFEST.md`（仅新建 `STAGES.md` 索引）。
-- 阻塞项：无执行阻塞；Commit/Push/部署仍 `NOT_GRANTED`；待用户验收。
-- 已创建：`DM-01`/`DM-02`/`DM-08`/`DM-09`/`DM-11`/`DM-12`（历史版本，已按用户授权删除/收敛，状态 ARCHIVED）、`DM-03`/`DM-04`/`DM-07`/`DM-10`/`DM-13`/`DM-14`/`DM-15`/`DM-18`/`DM-19`（VERIFIED）、`DM-05`/`DM-06`（IN_PROGRESS → 已原地修订为 Version V2）、`DM-16`/`DM-17`（V7，UNDER_REVIEW，无版本号单文件）。
-- 用户决定：2026-12-24 选择「直接改」：批准按 V7 设计直接执行 L3 目录重整；历史 72 个迁移文件默认不回填首屏摘要/变更记录；不补建 10 个历史阶段 `MANIFEST.md`（仅新建 `STAGES.md` 索引）。
+- 当前阶段：**已验收并冻结阶段基线** `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（`DM-21`）；`DM-18` V2 增量复审 PASS（0 BLOCKING）；用户验收通过（`DM-20`）。
+- 用户决定：2026-12-24「直接改」执行 L3 目录重整（不回填历史首屏摘要、不补建历史 MANIFEST）；2026-12-24 验收通过并同意冻结基线。
+- 阻塞项：无执行阻塞；Commit/Push/部署仍 `NOT_GRANTED`。
+- 产物状态：`DM-01`/`DM-02`/`DM-08`/`DM-09`/`DM-11`/`DM-12`（ARCHIVED）、`DM-03`/`DM-04`/`DM-07`/`DM-10`/`DM-13`/`DM-14`/`DM-15`/`DM-19`（VERIFIED）、`DM-05`/`DM-06`/`DM-16`/`DM-17`/`DM-18`/`DM-20`（ACCEPTED）、`DM-21`（BASELINED）。
 - 治理基础设施：仅 `GOV-01` `.project-execution/project-management/STAGES.md`（VERIFIED）；按用户决定不创建历史阶段 `MANIFEST.md`。
 
 ## 治理基础设施登记
@@ -541,3 +592,4 @@
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 原 `DELIVERABLE_MANIFEST.md` 内容（DM-01～DM-19 历史记录） | 历次迁移设计与授权过程 | Stage 3.7 交付物清单 | 历史记录 |
 | V2 | 2026-12-24 | 重命名为无版本号 `MANIFEST.md`；H1/元数据更新；26 处旧布局路径改新布局；DM-01/02/08/09/11/12 的 12 处已删除 V1～V3 副本路径改为非路径文字（保留删除事实）；DM-19 状态更新；按用户决定不登记/不创建 10 个历史阶段 MANIFEST；追加本变更记录 | 用户 2026-12-24 授权 L3 目录规范化重整（`DM-19`） | 本文件路径/内容与引用 | 用户授权（直接改；未做增量复审与独立验收） |
+| V3 | 2026-12-24 | 记录补做的 `DM-18` V2 增量复审（PASS）；`DM-05`/`DM-06`/`DM-16`/`DM-17`/`DM-18` 标记 `ACCEPTED`；新增 `DM-20` 验收与基线冻结授权、`DM-21` 阶段基线记录（`BASELINED`）；更新阶段概览/阶段状态与变更记录 | 用户 2026-12-24 验收通过并授权冻结阶段基线 | 本文件状态/登记与 Stage 3.7 治理状态 | 用户验收授权（`DM-20`） |

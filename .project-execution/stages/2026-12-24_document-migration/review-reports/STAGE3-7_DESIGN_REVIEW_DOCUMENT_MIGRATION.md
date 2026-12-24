@@ -1,10 +1,25 @@
 # STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md — 文档迁移设计独立审查报告（DM-18）
 
-> Deliverable ID：`DM-18`（V1） · Stage ID：`stage3-7` · 版本：`V1` · 日期：`2026-12-24`
-> 类型：`DESIGN_REVIEW` · 状态：`SUBMITTED`（独立审查已完成，待 Maintainer 验证与用户查阅；本次审查结论为 **FAIL**，需修订设计后复审）
-> 文件名说明：按 2026-12-24 15:51 最新 `artifact-naming.md`，新建审查报告使用无版本号规范文件名 `STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md`；版本记录在文档元数据与 `## 变更记录` 中。
+> Deliverable ID：`DM-18`（V2） · Stage ID：`stage3-7` · 版本：`V2` · 日期：`2026-12-24`
+> 类型：`DESIGN_REVIEW` · 状态：`SUBMITTED`（V2 增量复审已完成，待 Maintainer 同步 Manifest/用户查阅；V2 增量复审结论为 **PASS**，0 BLOCKING / 3 NON-BLOCKING 残留（含 1 项轻微）；V1 原结论 **FAIL** 保留为历史记录）
+> 文件名说明：按 2026-12-24 15:51 最新 `artifact-naming.md`，审查报告使用无版本号规范文件名 `STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md`；版本记录在文档元数据与 `## 变更记录` 中，修订原地进行、不新建副本。
+> 复审说明：第 1～5 节与附录为 V1 原始审查记录（审查对象为文档内 Version V6 的 `DM-16`/`DM-17`，路径为当时旧嵌套布局；原始发现、证据与结论原文保留不改）。V7 增量复审输入、逐项核对、新发现问题与结论见下文「## 增量复审（V7）」。
 
 ## 首屏摘要（面向人）
+
+### V2 增量复审摘要（当前，2026-12-24）
+
+- **一句话结论**：对 `DM-17`/`DM-16` 文档 Version V7 的增量复审结论为 **PASS**（0 BLOCKING / 3 NON-BLOCKING 残留，含 1 项轻微）：V1 的 B-01（旧口径数字/事实）与 B-02（已删除副本死引用与 §9.4 必然失败）均已关闭，N-01～N-03 已处理；仅余 3 项非阻断的文档/断言措辞问题与若干执行现状观察。
+- **当前状态**：`DM-16`/`DM-17`（V7）在本次复审期间 SHA-256 未变；仅原地更新本报告（文档内 Version V1 → V2，保留 V1 原文）。用户 2026-12-24 已按 `DM-19` 选择「直接改」跳过复审前置门禁并执行 L3（授权偏离，已记录）；本报告不回滚、不追认执行，仅补做 V7 设计自洽性与 B-01/B-02/N-01～N-03 关闭情况核验。当前工作区 HEAD `6c036ca`、`git status` clean（见增量复审 §D 观察项）。
+- **需要你做什么**：查阅本增量复审；如需在规则允许下同步 `MANIFEST.md` 的 `DM-18` Version/Updated At/哈希、将 `DM-16`/`DM-17` 状态由 `UNDER_REVIEW` 更新为已复审/已批准，由 Maintainer 在另行授权后处理。Commit/Push/部署仍未授权。
+- **V7 关键结果**：
+  1. **B-01 已关闭**：`DM-17:134` 为 `13（L3 前含 DM-19 为 14）`（13 含已创建 `DM-18`，12 个既有 + `DM-18` + `DM-19` = 14）；`DM-17:309/315` 为 19 个 stage3-7 DM ID（`DM-01`～`DM-19`）；`DM-17:809` 停止条件为 `86→97`；fenced code block 旧布局引用实测 11 处，全部位于 `DM-17` §6.3 `PREFIX_MAP` 脚本示例（L409～L428）。
+  2. **B-02 已关闭**：新增 §6.5（L444～L467）给出 13 个活跃迁移文件的注记目标替换规则（改指现行设计 §3.2），§4.4（L328）给出 Manifest 12 处已删除副本路径的非路径文字规则；§9.3/§9.4/§9.5/§9.7 断言同步；只读复跑结果 `hist=64 snap=71 dm06=312 dm18=19`、`docs/ 46/240`、`dead_old=[] bad=[]`。
+  3. **N-01～N-03 已处理**：`DM-16`/`DM-17` 文档头 `UNDER_REVIEW` 且 Manifest 对应条目/Artifact Name 已对齐；N-02 显式拆分稳定基线 `1150/76` 与写入前动态快照 `201/2`；N-03 日期证据已补现路径（`DM-17:124-125`、`DM-16:211-212`）。
+  4. **非阻断残留**：`DM-17` §9.3/§9.4 存在重复 Markdown 代码围栏（L627-628、673-674、679-680、711-712）；§9.7 额外断言“`DM-05` 不再含 `PROVISIONAL` 占位”与 §7.3 保留历史说明的要求措辞冲突（DM-05 V2 在变更记录中仍含 `PROVISIONAL`）；§9.4 预期输出字符串与脚本打印文本不一致。
+- **审查结论（V2）**：**PASS**（增量复审；0 BLOCKING / 3 NON-BLOCKING 残留（含 1 项轻微）+ 3 项执行观察）。本报告不替代用户设计批准、L3 执行授权、Commit/Push/部署授权，也不回溯追认执行过程。
+
+### V1 首屏摘要（历史，原文保留）
 
 - **一句话结论**：本次独立审查结论为 **FAIL**（1 轮）：`DM-16`/`DM-17` 的 84 文件映射、目标 11 目录方案、统计口径与最新无版本号规范整体正确，但设计存在 2 项 **BLOCKING** 缺陷——（1）按现设计执行 L3 后，14 个文件会产生指向已删除 V1～V4 文件的死引用，并必然导致 §9.4 验证失败；（2）DM-17 仍残留 3 处旧 88/90 文件口径的数字与 1 处 fenced code block 计数不实。
 - **当前状态**：独立 Reviewer 已完成只读核验并仅创建本报告；`DM-16`/`DM-17`（文档内 Version V6）保持未改；工作区未新增/修改其他文件，未执行 Git 写操作。`git status --porcelain --untracked-files=all` 审查前为 `72 D + 2 M + 84 ??`，创建本报告后为 `72 D + 2 M + 85 ??`。
@@ -189,8 +204,74 @@
 - 新增治理文件 11 个方案（DM-16 §2.1、DM-17 §4）：`GOV-01` `project-management/STAGES.md` + `GOV-02`～`GOV-11` 十个历史阶段 `MANIFEST.md`（stage2-1/2-2/2-3、stage3、stage3-1～3-6）；stage3-7 `MANIFEST.md` 由现有 `DELIVERABLE_MANIFEST.md` 重命名承接。
 - 既有历史文件名保持：`STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION_V1/V2/V3.md`、`STAGE3-7_DECISION_RECORD_*_V1.md`（4 个）、`STAGE3-7_BASELINE_DOCUMENT_MIGRATION_V1.md`、`STAGE3-7_IMPLEMENTATION_REPORT_DOCUMENT_MIGRATION_V1.md` 及 Stage 3.6 V1/V2 等保持原名 move-only；4 个 `FINAL` 冻结名白名单保留。
 
+## 增量复审（V7）
+
+### A. 复审输入、只读命令与独立性声明
+
+- **复审时间**：2026-12-24（关键只读命令执行于 `2026-12-24T16:47:52+08:00`）。
+- **仓库 / 分支 / HEAD**：`/data/workspace/crypt-exchange`；分支 `stage3-design`；`git log -1 --oneline` = `6c036ca (HEAD -> stage3-design) Normalize project-execution artifacts to date-topic stage layout`；`git status --porcelain --untracked-files=all` 审查前为空（clean）。
+- **复审输入（实际路径 / 行数 / 字节数 / 审查前只读 SHA-256）**：
+  - `DM-16` 盘点清单（文档内 Version V7）：`.project-execution/stages/2026-12-24_document-migration/discovery/STAGE3-7_DISCOVERY_DOCUMENT_MIGRATION_INVENTORY.md`：**299 行 / 80,244 字节 / `9f4a8c5e957b237832881666faacb4c5610da1913b539e1e4f915ad029352e78`**
+  - `DM-17` 设计（文档内 Version V7）：`.project-execution/stages/2026-12-24_document-migration/design/STAGE3-7_DESIGN_DOCUMENT_MIGRATION.md`：**909 行 / 161,040 字节 / `ab30985910a99aa8ac92a32bd4d5ee8faae61dcf09931552219a1b2adee3cee0`**
+  - 本报告修改前（V1）：**196 行 / 31,307 字节 / `63c73443c08c3d047995c1b149ebecac2b7f4a336f5d984eafbbeac7427d44e2`**
+- **只读参考输入**：`DM-19` `.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_DOCUMENT_MIGRATION_REORG_EXECUTION.md`（用户「直接改」「不回填」「不补建历史 Manifest」授权偏离记录）；`.project-execution/stages/2026-12-24_document-migration/MANIFEST.md`；`DM-05` `.../implementation-reports/STAGE3-7_IMPLEMENTATION_REPORT_DOCUMENT_MIGRATION_V1.md`；`DM-06` `.../baseline/STAGE3-7_BASELINE_DOCUMENT_MIGRATION_V1.md`；当前工作区 `find .project-execution -type f | wc -l` = **87**，11 个日期主题目录。
+- **Reviewer 独立性声明**：本复审由未参与本任务盘点、设计、实施、修订的独立 Reviewer 执行；仅使用只读文件读取、只读 `git` 查询、`find`/`grep` 与只读 Python 统计；未执行任何 Git 写操作（无 `add/commit/mv/reset/checkout/stash` 等）；未修改、移动、删除任何其他文件；仅原地更新本文件 `STAGE3-7_DESIGN_REVIEW_DOCUMENT_MIGRATION.md`（V1 → V2）。所有数字与命令输出均来自本轮实际执行，未伪造、未改写历史结果。
+
+### B. 对 V1 BLOCKING 问题的关闭核对
+
+#### B-01（已关闭）旧口径数字/事实
+
+| 子项 | DM-17/DM-16 实际文本与证据 | 核对结果 |
+|---|---|---|
+| stage3-7 文件数 | `DM-17:134`：`13（L3 前含 DM-19 为 14）`；`DM-17:91`：`stage3-7=13`；`DM-16:58`、`DM-16:229`、`DM-16:281` 同为 13 / L3 前 14；`DM-17:15` 的 85 文件 = 72 迁移 + 13 stage3-7、82 移动（69+13）、L3 前再建 `DM-19` 后 83 阶段文件移动 | **关闭**。V7 基准为 `DM-18` 已创建的 85 文件现场：13 含 `DM-18`；12 个既有（`DM-18` 前）+ `DM-18` + `DM-19` = 14，与 V1 时点“12 / L3 前 14”算术一致，无旧 16/20 残留（`grep` 旧数字无匹配） |
+| stage3-7 DM ID 数 | `DM-17:309`：`DM-01`～`DM-19`（共 19 个，全局唯一，不重命名；可选 `DM-20` 未启用/未登记）；`DM-17:315`：`19 个 stage3-7 DM ID（DM-01～DM-19；可选 DM-20 未启用，如启用再同步）`；`DM-16:198/239/252` 同为 DM-01～DM-19 | **关闭**。无“20 个 stage3-7 DM ID”残留；`DM-20` 仅作为默认不启用的可选方案出现 |
+| 停止条件文件数 | `DM-17:809`：`86→97 预期文件数不符`；`DM-17:562`：`预期 97（L3 前 86 + 10 MANIFEST + 1 STAGES）`；`DM-17:745/753` 预期 `72 D + 2 M + 97 ??`（L3 前 86、当前 85）；`DM-17:815` 回滚预期 86 | **关闭**。`86→97` 与 §9.1/§9.6/§10 口径一致，无 `90→92` 残留 |
+| fenced code block 旧前缀 | `DM-16:63` 与 `DM-17:386/407/431` 均写 **11 处**，限定为 `DM-17` §6.3 `PREFIX_MAP` 脚本示例；只读 Python 统计：全文 11 个 fenced 匹配，全部位于 `DM-17:409～428` 的 Python 块（11 个旧前缀定义），其余 fenced 块 0 处 | **关闭**。声明与实际一致 |
+
+#### B-02（已关闭）已删除 V1～V4 副本死引用与验证可执行性
+
+- **§6.5 迁移注记规则（`DM-17:444～467`）**：给出背景、13 个受影响文件及行号（`DM-17:448～460`）、可执行替换规则（L462 将 `STAGE3-7_DESIGN_DOCUMENT_MIGRATION_V3.md` 精确替换为现行无版本号 `STAGE3-7_DESIGN_DOCUMENT_MIGRATION.md`；L463 同句 `§4` → `§3.2`；L464 再做前缀映射；L465 不改其他正文/行号/哈希）、计数与 §9.5 反向映射单列（L466～467）。只读脚本逐项核对 13 个文件存在且对应行含 `旧→新路径映射见`（13/13 `line_ok True`）；当前仓库 13 个迁移注记均已指向 `.project-execution/stages/2026-12-24_document-migration/design/STAGE3-7_DESIGN_DOCUMENT_MIGRATION.md` §3.2。
+- **§4.4 Manifest 已删除副本路径规则（`DM-17:323～335`）**：L328 列出 `DM-01/02/08/09/11/12` 的 6 行摘要 + 6 行详情共 12 处路径，统一改为非路径文字 `已删除（原 V1/V2/V3 副本，2026-12-24 用户授权删除并合并至当前权威文件；见 ## 变更记录）`（按行标 V1/V2/V3），保留历史 `ARCHIVED`，明确不保留可解析路径 token；L329 要求其余 `Relative Path` 更新为新实际路径；L330 给出 N-01 标签对齐规则。当前 `MANIFEST.md` 实测 `grep -c '已删除（原 V'` = **12**，且不含 `STAGE3-7_DESIGN_DOCUMENT_MIGRATION_V3.md`。
+- **§9 断言同步与只读复跑**：
+  - `DM-17 §9.3`（L625～675）：`allow_base` 纳入 `DM-18`/`DM-19`、当前两份治理文档、7 历史治理文件与 2 快照；只读复跑该逻辑结果：`bad=[]`、`hist=64`、`snap=71`、`dm06=312`、`dm18=19`、`docs/ 46 文件/240 次`（全部与断言一致）。
+  - `DM-17 §9.4`（L677～713）：扫描所有非 `allow_base` 文件，额外断言不含已删除 V1～V4 副本文件名且所有 `.project-execution/...` token 存在；只读复跑结果：`dead_old=[]`（0）、`bad=[]`（0）。
+  - `DM-17 §9.5`（L715～738）：明确 50 个纯路径改写文件 + 13 个迁移注记文件（先反向前缀再反向文件名/§ 编号）、`BASELINE.md`/Manifest/`DM-05`/`DM-06` 受控修订、21 个 move-only 文件；计数 50+13+1+1+2=67 与 86+2=88 文件矩阵算术自洽。
+  - `DM-17 §9.7`（L756～798）：断言 Manifest 含 `已删除（原 V` 12 次且不含 V3 文件名、`DM-16`/`DM-17` 含 `Version V7` 与 `状态：`UNDER_REVIEW``；对当前执行结果只读核验通过（Manifest 12 次、V3 文件名 `False`、DM-16/17 头字段均满足）。
+- **结论**：B-02 的“13 个迁移注记 + Manifest 12 处”均已从设计规则、计数到验证断言闭环，且可在 L3 后只读复跑通过；**关闭**。
+
+### C. N-01～N-03 处理核对
+
+| 编号 | 核对证据 | 结果 |
+|---|---|---|
+| N-01 状态 / Artifact Name 一致性 | `DM-16:4`、`DM-17:4` 文档头状态均为 `UNDER_REVIEW`；`MANIFEST.md` 摘要表 `DM-16`/`DM-17` 为 Version V7、Status `UNDER_REVIEW`；详情 L430 `Artifact Name：文档迁移盘点清单（单文件权威）`、L455 `Artifact Name：文档迁移设计（新规范布局适配，单文件权威）`（已无“V4”标签；`grep V4` 仅余历史 DM-10/DM-13 取代说明与 DM-15 备注） | **已处理** |
+| N-02 计数快照说明 | `DM-17:378～385`、`DM-16:61～62` 显式拆分“写入本 V7 修订前只读统计”总 `1351/78`、当前治理文档自身快照 `201/2`（`DM-16` 84 + `DM-17` 117）与“不含两份当前治理文档的稳定基线 `1150/76`”（684/65 + 447/10 + 19/1）；`docs/` 稳定基线 `963/56` = 240/46 + 712/9 + 11/1；算术逐项复核一致。V7 编辑后当前实际自引为 `DM-16` 88 + `DM-17` 121 = 209/2，属已标注“写入前快照”的编辑漂移 | **已处理** |
+| N-03 日期证据现路径 | `DM-17:124-125`、`DM-16:211-212` 均在原 `docs/...` 文件名后补注现路径（例如 `STAGE2-1_DESIGN_ORDER_EVENT_PERSISTENCE_V1.md`、`STAGE2-2_DESIGN_ORDER_EVENT_MODEL_V1.md`），日期值仍为 2026-12-16 | **已处理** |
+
+### D. 新发现问题与观察项
+
+#### NON-BLOCKING（不阻断 V7 增量复审通过）
+
+- **N-04（格式/可读性）**：`DM-17 §9.3` 与 `§9.4` 存在重复 Markdown 代码围栏——L627 与 L628 连续两个 ` ```bash `、L673 与 L674 连续两个 ` ``` `；L679 与 L680 连续两个 ` ```bash `、L711 与 L712 连续两个 ` ``` `。这会使常见 Markdown 渲染器把 §9.3 后半段及 §9.4 误解析为代码块/破坏后续排版；脚本正文本身仍在，非数据/规则错误。建议后续原地修订时删除重复围栏。
+- **N-05（断言措辞）**：`DM-17 §9.7` L798 额外断言“`DM-05` 不再含 `PROVISIONAL` 占位”，但 `DM-17 §7.3` L505 要求 `DM-05` 保留历史说明“2026-12-24 中断前为 3 行 PROVISIONAL 占位”；当前 `DM-05` V2 在 L68（验证说明）与 L82（变更记录）仍含 `PROVISIONAL` 字样。字面 `grep PROVISIONAL` 会误报失败，建议改为“不再以 3 行 `PROVISIONAL` 占位开头/不再为占位文档”。非阻断，因该句为说明性额外断言而非 B-01/B-02 的核心可执行脚本。
+- **N-06（预期输出文本不一致，轻微）**：`DM-17 §9.4` 脚本 L709 打印 `OK 9.4 active references resolve and no deleted V1-V4 copy path in active files`，而 L713 预期输出写作 `OK 9.4 active references resolve`（省略后段）；建议统一为完整字符串或使用前缀匹配说明。
+
+#### 执行现状观察（非 `DM-16`/`DM-17` V7 文档缺陷；不改动、不要求回滚）
+
+1. **用户授权范围偏离**：当前 `find .project-execution -type f | wc -l` = **87**（非设计默认方案的 97）；11 个日期主题目录中仅 `2026-12-24_document-migration` 有 `MANIFEST.md`，未补建 10 个历史阶段 `MANIFEST.md`；历史文档未回填首屏摘要/`## 变更记录`。该两项偏离已由 `DM-19` 记录为用户决定；`DM-17` §9 开头（L555）已声明预期计数按默认方案、其他授权范围须先更新预期并记录，故属于用户授权偏离而非 V7 自相矛盾。
+2. **Git 状态与授权表述**：当前 HEAD 为 `6c036ca`、工作区 clean，说明目录重整结果已存在于 Git 提交中；这与 `DM-19` “不做 Git 写操作”及 `DM-05` “Commit/Push/部署未执行”的表述不一致（执行层事实偏差，超出 DM-17/DM-16 V7 设计核对范围）。建议 Maintainer 核实提交授权来源并在 `DM-05`/Manifest 如实记录；本复审不执行任何 Git 写操作、不建议回滚。
+3. **本次复审导致的后续同步事项**：本次按要求原地更新 `DM-18`（V1 → V2）后，本文件 SHA-256 与行数/字节数已变化；`MANIFEST.md` 仍登记 `DM-18` Version `V1`（超出本次仅修改 DM-18 的授权范围，未改）。V7 §9.3/§9.5/§9.7 中关于 `DM-18` 19 处旧布局引用及“字节不变”的断言仅对应 L3 执行时点；本次复审正文避免新增旧布局前缀，实测旧布局引用仍为 19 处，但文件字节已变，需 Maintainer 按 L2-DOC 授权同步 Manifest 的 Version/Updated At/哈希。
+
+### E. 增量复审结论
+
+- **结论：PASS**（增量复审；**0 BLOCKING** / 2 项 NON-BLOCKING 残留 N-04～N-05 + 1 项轻微 N-06，另有 3 项执行现状观察）。
+- **关闭情况**：V1 **B-01 已关闭**；V1 **B-02 已关闭**；N-01、N-02、N-03 均已处理。
+- **说明**：本结论仅针对 `DM-16`/`DM-17`（文档 Version V7）作为设计/盘点文档的正确性、内部自洽性及对 V1 问题的关闭情况；不因用户已跳过复审或已执行 L3 而追认执行过程，也不替代用户设计批准、L3 执行授权（`DM-19`）、Commit/Push/部署授权。N-04/N-05/N-06 非阻断，建议后续修订一并清理。
+
+---
+
 ## 变更记录
 
 | 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 初版：独立审查 `DM-16`/`DM-17`（文档内 Version V6），完成只读命令/脚本核验，记录 2 项 BLOCKING（B-01 旧口径数字/事实、B-02 删除副本死引用与 §9.4 必失败）与 3 项 NON-BLOCKING，结论 **FAIL** | 用户 2026-12-24 更新 skill 并按新规范重设计（`DM-15`），需独立审查 `DM-16`/`DM-17` 后方可申请设计批准与 L3 重整授权（`DM-19`） | 仅新增本审查报告；不修改被审查文件、Manifest、决策记录或其他文件 | Reviewer 独立审查完成，待 Maintainer 验证与用户查阅；本报告不替代用户设计批准、L3 执行授权、Commit/Push/部署授权 |
+| V2 | 2026-12-24 | 原地增量复审 `DM-16`/`DM-17` 文档 Version V7：记录输入行数/字节/SHA-256 与独立性声明，逐项核对并确认 B-01、B-02 关闭与 N-01～N-03 已处理，记录 2 项 NON-BLOCKING 残留（N-04 重复代码围栏、N-05 `PROVISIONAL` 断言措辞）与 1 项轻微不一致（N-06 预期输出文本）及 3 项执行现状观察，结论 **PASS**；保留 V1 全部原文并追加本节，文档头/首屏更新为 V2 当前状态 | 用户在 `DM-19` 选择「直接改」先执行 L3 后要求补做 V7 增量复审；按任务要求仅原地更新 DM-18 报告（V1 → V2） | 仅本审查报告；`DM-16`/`DM-17` V7 及其他文件未改，未执行 Git 写操作 | Reviewer 独立增量复审完成，结论 PASS（0 BLOCKING）；待 Maintainer 同步 Manifest 的 DM-18 Version/哈希与用户查阅；不替代用户设计批准、L3/Commit/Push/部署授权 |

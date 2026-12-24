@@ -34,6 +34,8 @@
 
 ## 4. 已知非阻塞问题与后续入口
 
+- 文档治理（Stage 3.7）：`.project-execution/` 已按 `YYYY-MM-DD_<topic-slug>` 规范布局并验收冻结阶段基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（`DM-21`，用户 2026-12-24 验收 `DM-20`）；Commit/Push/部署仍未授权。
+
 - 未修复的 MINOR/INFO 主要涉及测试精度、报告计数/措辞与非阻塞代码整洁性（见各审查报告 §6/§8）；如需修复须另行授权并重新审查。
 - 后续可能的任务：根据需求授权修复 MINOR、进行真实环境/故障注入强化验证、文档/README/CHANGELOG 同步（`CHANGELOG.md` 目前包含此前已修改内容，P1-P6 细项同步未单独授权）、部署（未授权）。
 - 历史记录：`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/discovery/STAGE3-6_DISCOVERY_LEGACY_IMPLEMENTATION_STATUS_V1.md`（legacy）、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/retrospective/STAGE3-6_RETROSPECTIVE_REMEDIATION_MANIFEST_V1.md` 保留完整流程、决策与证据索引。

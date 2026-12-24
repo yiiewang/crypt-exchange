@@ -5,10 +5,10 @@
 
 ## 首屏摘要（面向人）
 
-- **一句话结论**：当前正式基线仍为 `BL-STAGE3-6-INTEGRATION-2026-12-24`（Stage 3.6 最终验收通过）；2026-12-24 的两次文档迁移只做路径规范化，不改变任何基线事实。
-- **当前状态**：`BASELINED`；目录已规范化为 `.project-execution/stages/` 下 `YYYY-MM-DD_<topic-slug>` 布局。
-- **需要你做什么**：无需操作；Commit/Push/部署未授权。
-- **关键要点**：Baseline Record 路径已更新为新布局实际路径；历史基线条目、Commit、Freeze Time 原样保留；Stage 3.6 基线快照与 Retrospective Manifest 按历史快照原样保留；迁移变更记录见 `DM-06` 与 `DM-05`。
+- **一句话结论**：功能基线仍为 `BL-STAGE3-6-INTEGRATION-2026-12-24`（Stage 3.6 最终验收通过）；另新增 Stage 3.7 文档迁移阶段基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（2026-12-24 用户验收后冻结）。
+- **当前状态**：Stage 3.6 功能基线 `BASELINED`；Stage 3.7 文档迁移阶段基线 `BASELINED`；目录已规范化为 `.project-execution/stages/` 下 `YYYY-MM-DD_<topic-slug>` 布局。
+- **需要你做什么**：无需操作；Stage 3.7 验收后的 Commit/Push/部署未授权。
+- **关键要点**：Stage 3.6 功能基线记录路径已更新为新布局实际路径，历史 Commit/Freeze 原样保留；Stage 3.7 阶段基线记录见 `.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_STAGE_CLOSURE.md`（`DM-21`）；迁移变更记录见 `DM-06` 与 `DM-05`。
 - **未决问题 / 风险**：外部旧路径引用 `UNKNOWN`；旧 `_V1` 后缀历史文件保持原名。
 
 ## 1. 当前正式基线指针
@@ -26,6 +26,7 @@
 | Baseline ID | Stage | Freeze Time | 纳入产物 / 路径 / 版本 | 验收 / 授权依据 | 基线文件位置 | 状态 |
 |---|---|---|---|---|---|---|
 | `BL-STAGE3-6-INTEGRATION-2026-12-24` | Stage 3.6 Recovery / Integration（含流程偏离整改 M-D1～M-D5、剩余集成 N-D1/V2～N-D2/V2、P1～P6） | 2026-12-24 | 设计要求（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/design/STAGE3-6_DESIGN_IMPLEMENTATION_SPEC_V1.md` 等）；整改/设计/实施/测试/审查报告（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/**`、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/**`）；生产代码与测试（`wal/*`、`ledger/*`、`matching/*`、`engine/*`、`main.go`、`server.go` 及 `*_test.go`）；Manifest（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/retrospective/STAGE3-6_RETROSPECTIVE_REMEDIATION_MANIFEST_V1.md`） | 用户 2026-12-24 最终验收 P5+P6，并单独授权基线记录/Commit/Push：`DR-STAGE3-6-FINAL-2026-12-24`（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/decisions/STAGE3-6_DECISION_RECORD_FINAL_ACCEPTANCE_BASELINE_COMMIT_PUSH_V1.md`） | `.project-execution/stages/2026-12-22_stage3-6-recovery-integration/baseline/STAGE3-6_BASELINE_INTEGRATION_V1.md` | `BASELINED` |
+| `BL-STAGE3-7-DOC-MIGRATION-2026-12-24` | Stage 3.7 文档迁移（独立治理任务，`stage3-7`） | 2026-12-24（用户验收后） | `DM-16` V7 / `DM-17` V7 / `DM-18` V2 / `DM-19` V1 / `DM-05` V2 / `DM-06` V2 及 `MANIFEST.md`（路径与哈希快照见 `DM-21`） | 用户 2026-12-24 选择「验收通过并冻结基线」：`DM-20`（`.project-execution/stages/2026-12-24_document-migration/decisions/STAGE3-7_DECISION_RECORD_STAGE_ACCEPTANCE_BASELINE.md`）；授权依据 `DM-19` | `.project-execution/stages/2026-12-24_document-migration/baseline/STAGE3-7_BASELINE_STAGE_CLOSURE.md` | `BASELINED` |
 
 ## 3. 历史基线与说明
 
@@ -48,3 +49,4 @@
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 新建项目级基线索引；登记 `BL-STAGE3-6-INTEGRATION-2026-12-24` 与首次文档迁移 `MIG-DOC-2026-12-24-001` | 项目级基线治理 | 项目基线索引 | 历史记录 |
 | V2 | 2026-12-24 | 首次迁移后 11 处旧布局路径改为新目录实际路径；新增「首屏摘要」与「## 变更记录」；补充第二次迁移 `MIG-DOC-2026-12-24-002` 说明 | 用户 2026-12-24 授权 L3 目录规范化重整（`DM-19`） | 本文件路径引用与导航；原 Baseline ID/Commit/Freeze/历史基线条目事实不变 | 用户授权（直接改；未做增量复审与独立验收） |
+| V3 | 2026-12-24 | 新增 Stage 3.7 阶段基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24` 条目与说明；首屏摘要更新 | 用户 2026-12-24 验收通过并授权冻结基线（`DM-20`、`DM-21`） | 项目基线索引新增条目；Stage 3.6 功能基线不变 | 用户验收授权 |
