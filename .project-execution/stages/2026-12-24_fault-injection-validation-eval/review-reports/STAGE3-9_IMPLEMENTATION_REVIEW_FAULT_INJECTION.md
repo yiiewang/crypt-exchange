@@ -9,7 +9,8 @@
 >   - 阶段文档：`.project-execution/stages/2026-12-24_fault-injection-validation-eval/` 下 `MANIFEST.md`、`analysis/STAGE3-9_ANALYSIS_FAULT_INJECTION_VALIDATION.md`、`implementation-reports/STAGE3-9_IMPLEMENTATION_REPORT_FAULT_INJECTION.md`、`test-reports/STAGE3-9_TEST_REPORT_FAULT_INJECTION.md`
 >   - 随附改动：`.project-execution/project-management/STAGES.md`、`CHANGELOG.md`
 > - **审查日期**：2026-12-24（环境时钟 `2026-12-24T10:33:41Z`）。
-> - **范围与限制**：实际重跑了两个验证脚本（Tier 1 安全；Tier 2 以 root 操作脚本自建临时 loop/dm 设备，已确认清理）；另以隔离临时 loop/dm 做只读小实验核对 `corrupt_bio_byte` 报错原因；未修改生产代码/测试/既有报告/台账；未执行 Commit/Push/Reset/Checkout/Stash/Clean 等 Git 写操作。
+> - **版本**：V2（2026-12-24 增量复审，见文末「## 增量复审（补强：T2-3 与 Tier 3）」；V1 首次审查内容完整保留）。
+> - **范围与限制**：实际重跑了两个验证脚本（Tier 1 安全；Tier 2 以 root 操作脚本自建临时 loop/dm 设备，已确认清理）；另以隔离临时 loop/dm 做只读小实验核对 `corrupt_bio_byte` 报错原因；未修改生产代码/测试/既有报告/台账；未执行 Commit/Push/Reset/Checkout/Stash/Clean 等 Git 写操作。V2 增量复审实际重跑 Tier 1/Tier 2/Tier 3 三个脚本（环境时钟 `2026-12-24T10:50:17Z`～`10:50:40Z`），仅原地追加本报告，未执行任何 Git 写操作。
 
 ---
 
@@ -179,8 +180,128 @@
 
 ---
 
+## 增量复审（补强：T2-3 与 Tier 3）
+
+> **审查时间**：2026-12-24（环境时钟 `2026-12-24T10:50:17Z`～`2026-12-24T10:51:28Z`）。
+> **审查范围**：当前工作区未提交的补强（T2-3 `corrupt_bio_byte`、Tier 2 断言收紧、Tier 3 `vminit` + `tier3_vm_powercut.sh`、四份文档 V2/V3/V4 更新）。V1 已提交于 `0464cfb`，本次增量位于其上。
+
+### A.1 独立性声明（增量）
+
+- 本次增量复审仍由未参与 Stage 3.9 分析/实施/测试及本次补强实施的独立 Reviewer agent 完成；补强实现者未参与本复审结论形成。
+- 全部结论来自只读核对仓库文件/Git 状态与独立实际重跑三个脚本（Tier 1、Tier 2、Tier 3）及清理检查；未以实施/测试报告自述作为证据。
+- 仅原地修改本审查报告一个文件；未修改任何脚本、文档、生产代码或测试；未执行任何 Git 写操作（无 add/commit/push/reset/checkout/stash/clean）。
+- 重跑产生的 `/tmp/fi-t1-*`、`/tmp/fi-t2-*`、`/tmp/fi-t3-*` 均由脚本清理；未触碰他人既有文件。
+
+### A.2 输入编号与 SHA-256（增量复审时点，追加本报告前）
+
+| 编号 | 输入文件 / 对象 | 独立核实 SHA-256 / 值 |
+|---|---|---|
+| IN-11 | `scripts/fault/harness/main.go`（未变） | `b0953a108cdb6b142804c45fa169eadfff220eda90f08f186982a8d895081850` |
+| IN-12 | `scripts/fault/tier1_syscall_faults.sh`（未变） | `c089d93ccceb87350c29de583031f7901c51c0bae5bfb123c8176319582061d3` |
+| IN-13 | `scripts/fault/tier2_dm_flakey.sh`（补强后） | `ea3588b6ae69b1a5bc64b0833819d073dcd778f4aca26ad418d42121d5e39e2f` |
+| IN-14 | `scripts/fault/vminit/main.go`（新增） | `499a472eb3898e5d9848d317f7532cc88a7600a77a3b9f10a2c1d38d126a1073` |
+| IN-15 | `scripts/fault/tier3_vm_powercut.sh`（新增） | `069680dcf445f203f2ca928cc60196af15c326f680ad925f25ba302fb1dc6f05` |
+| IN-16 | `.project-execution/stages/2026-12-24_fault-injection-validation-eval/MANIFEST.md`（V4） | `52476e33fb78ca117c727ac618380daefbe3638715076f758a8f4fed01ce58e0` |
+| IN-17 | `analysis/STAGE3-9_ANALYSIS_FAULT_INJECTION_VALIDATION.md`（V2） | `a85a74e8280fc9299b53c6a961ad27a33364eedc72f3b377975ecbc6ae33e4d2` |
+| IN-18 | `implementation-reports/STAGE3-9_IMPLEMENTATION_REPORT_FAULT_INJECTION.md`（V2） | `788bdec8522749dc58d20b55ff460590c3c2ef3230066ce4476cdc8a7ea3fd7f` |
+| IN-19 | `test-reports/STAGE3-9_TEST_REPORT_FAULT_INJECTION.md`（V3） | `b6fc253c00295d73da702abcf46308d3e86a45f2f832ef133aa7d858b781780a` |
+| IN-20 | 本审查报告（追加前 V1） | `d84d1c75b23c96858e3ad27268ea6ca459aa02c6af6cce1c09fbf79583ad4f64` |
+| IN-21 | `CHANGELOG.md` / `STAGES.md` / `IMPLEMENTATION_STATUS.md` | `cdc6a89ae76db7149860b3024157838c2686080d76170f6452ee05061ef9c17f` / `f441f49c91a9cd0329d7583aa5850d896b4bdd9e9464710e6097efb8c808bed4` / `811f8d14d3639bef97c1afd8e41104d47922d10b0890779837a702057c6262a0` |
+| IN-22 | 分支 / HEAD / 工作区 | `stage3-design` / `0464cfb5752de9bdb033e541b2fc065f7fda239c`；`M`：4 份阶段文档 + `scripts/fault/tier2_dm_flakey.sh`；`??`：`scripts/fault/tier3_vm_powercut.sh`、`scripts/fault/vminit/main.go` |
+
+> 独立复核 MANIFEST `:136-149` 全部 12 行哈希当前均匹配（含 IN-20 追加前 V1 哈希）。本报告追加后 IN-20 哈希变化，MANIFEST 中 FI-04 的行需由 Maintainer 同步更新（见 NEW-06）。
+> 环境确认：`rpm -q qemu-kvm` = `qemu-kvm-6.2.0-53.module+el8.10.0+1033+e05a6a08.6.x86_64`；QEMU emulator version 6.2.0；`/usr/libexec/qemu-kvm` 存在可执行；宿主内核 `5.4.241-1-tlinux4-0017.12`，`/boot/vmlinuz-$(uname -r)` 存在；`bash -n` 检查 Tier 2/Tier 3 语法通过；Tier 2/Tier 3 具可执行位。
+
+### A.3 实际执行的命令与结果（增量）
+
+| # | 命令（`/data/workspace/crypt-exchange`） | 退出码 | 实际结果 |
+|---|---|---|---|
+| 1 | 基线：`dmsetup ls; losetup -a; mount \| grep fi-t; ls -d /tmp/fi-*; pgrep -af '^/usr/libexec/qemu-kvm'` | 0 | `dmsetup ls` 仅 `vg1-lv1 (251:0)`；`losetup -a` 空；无 `fi-t` 挂载；无 qemu 进程；**发现既有残留 `/tmp/fi-vminit`（4.8MB 静态 ELF，mtime 2026-12-24 18:43 +0800，早于本次重跑，见 NEW-08）** |
+| 2 | `./scripts/fault/tier1_syscall_faults.sh` | 0 | **实际重跑**：12 项 `PASS:`，`Tier 1: ALL PASS`；T1-1 recover：`orders_before=1, orders_after=1, last_applied=12, open_err=""`；与 V1 及 FI-03 一致；执行后无 `/tmp/fi-t1-*` |
+| 3 | `./scripts/fault/tier2_dm_flakey.sh`（root） | 0 | **实际重跑**：8 项 `PASS:`，`Tier 2: ALL PASS`。T2-1 recover：`open_err="engine: open WAL: wal: unsupported WAL format: offset 15068: wal: invalid magic: \"\\x00\\x00\\x00\\x00\""`, `orders_before=0`；T2-2 order：`action_err="", orders_after=2, last_applied=13`，recover：`open_err="", orders_before=0, last_applied=11`；T2-3 order 断言成功（写路径返回成功 `action_err="", orders_after=2`），recover：`open_err="engine: open WAL: wal: corrupt WAL: wal: crc32 mismatch: offset 17374 walSeq 13 got 0x397f97b9 want 0x983b3c30"`。**T2-3 关键不变量（写成功→恢复 `open_err` 为 `corrupt WAL`/`crc32 mismatch`，offset 17374 walSeq 13）与 FI-03 `:46` 一致；仅 got/want 十六进制值与报告记录不同（0x397f97b9/0x983b3c30 vs 0xc2c1160b/0x6385bd82），脚本断言不依赖固定 hex，判 PASS 合理（见 NEW-09 观察）** |
+| 4 | Tier 2 后：`dmsetup ls; losetup -a; mount \| grep fi-t; ls -ld /tmp/fi-t*` | 0 | 仅 `vg1-lv1 (251:0)`；`losetup -a` 空；无 `fi-t` 挂载；无 `/tmp/fi-t*` 残留；`/tmp/fi-vminit` 仍在（非 Tier 2 生成） |
+| 5 | `time ./scripts/fault/tier3_vm_powercut.sh`（root） | 0 | **实际重跑**（23.2s）：`PASS` 4 项，`Tier 3: ALL PASS`。T3-1：`power-cut after ack=5 (max BEGIN=5)`；`RECOVER open_err="" orders=5 lastSeq=16`；`CONTINUE_OK=1 orders=6 lastSeq=17`；再次断电冷启动 `RECOVER open_err="" orders=6 lastSeq=17`；T3-2：`BEGIN 1` 后断电，恢复 `RECOVER open_err="" orders=0 lastSeq=11`。与 FI-03 `:56-57` 语义一致（报告记录 T3-1 `max BEGIN=6`，本次为 5；均为轮询竞态下的合法观测，脚本用 ack/begin 区间与 `lastSeq=11+orders` 校验） |
+| 6 | Tier 3 后：`pgrep -af '^/usr/libexec/qemu-kvm'; ls -ld /tmp/fi-t*; dmsetup ls; losetup -a; mount \| grep fi-t` | 0 | 无 qemu 进程残留；无 `/tmp/fi-t*`；仅 `vg1-lv1`；`losetup -a` 空；无 `fi-t` 挂载 |
+| 7 | `git diff --name-only -- '*.go' ':!*_test.go'`；`git diff HEAD --name-only -- '*.go' ':!*_test.go'`；`git diff HEAD --name-only -- '*_test.go'` | 0 | 三者均空：工作区与 HEAD 生产代码、既有测试零改动；`bb5113b..HEAD` 仅含 V1 阶段文档/台账与 `scripts/fault/` 3 资产，无生产代码 |
+| 8 | MANIFEST 哈希表逐行复核（Python `hashlib`）；`rpm -q qemu-kvm`；`bash -n` Tier 2/Tier 3 | 0 | 12 行哈希全部 `OK`；qemu-kvm 6.2.0 已安装；脚本语法通过 |
+
+**未执行/未声称**：未做真实物理断电、未做 `cache=none` 或宿主写缓存清空、未做硬件缓存丢失测试；这些语义继续 `UNKNOWN`。未修改任何被审查文件（本报告除外）；未执行任何 Git 写操作。
+
+### A.4 旧问题逐项关闭表（V1 NEW-01～05）
+
+| 旧编号 | 原问题 | 增量核实证据 | 状态 |
+|---|---|---|---|
+| NEW-01 | `tier2_dm_flakey.sh` cleanup trap 卸载错误路径 | `tier2_dm_flakey.sh:12` 已将 `MNT` 改为 `$WORK/env/mnt`（与 `setup_env` `:72` 实际挂载点一致）；`cleanup()` `:17-24` 卸载 `$MNT` 并带 `umount -l` 回退，随后 remove/dm detach/rm；实跑正常路径无残留 | **CLOSED** |
+| NEW-02 | T2-3 `corrupt_bio_byte` 归因不严谨且未落脚本 | `tier2_dm_flakey.sh:60-62` 以 `5 corrupt_bio_byte 2781 w 255 0` 落脚本并新增 T2-3（`:130-146`）；实跑写成功、恢复 `corrupt WAL ... crc32 mismatch` 严格拒绝；FI-03 V3 `:46` 已改为实测结果与正确参数说明 | **CLOSED** |
+| NEW-03 | 测试报告“真实 syscall 错误”措辞 | FI-03 V3 `:8` 首屏已改为“strace 注入的 syscall 返回错误（EIO）”（首屏部分关闭）；但 `:65` 结论仍写“已验证：真实 syscall 返回错误（`fsync`/`renameat`）”，与 `:66` 边界表述仍有张力 | **PARTIALLY CLOSED**（残留见 NEW-07） |
+| NEW-04 | MANIFEST FI-02/FI-03 缺 4 字段、哈希表未覆盖同阶段台账 | MANIFEST V4 FI-02/FI-03 已补 `Supersedes`/`Superseded By`/`Created At`/`Updated At`（`:77-81`、`:102-106`）；哈希表已覆盖 5 资产、台账与阶段文档/审查报告（12 行全部匹配）。但部分字段内容过时（如 FI-03 Notes 仍写 T2-3 NOT COVERED、FI-02 Notes 未列 vminit/tier3、FI-04 仍 V1） | **字段完整性 CLOSED；内容陈旧见 NEW-06/NEW-07** |
+| NEW-05 | Tier 2 断言窗口偏宽/挂载失败自动 PASS | `tier2_dm_flakey.sh:100-107` T2-1 改为必须含 `unsupported wal format`/`corrupt wal`/`truncated` 且 `orders_before==0`；`:117` T2-2 精确断言 `order` `orders=2/lastApplied=13`；`:126` 精确断言恢复 `open_err==""`、`orders_before==0`、`last_applied==11`；`:121-123`、`:139-140` 挂载失败改为 `fail`；日志与输出无失败。残留仅 T2-1 仍接受 `truncated` 关键词（仍属严格拒绝，非宽窗口） | **CLOSED** |
+
+### A.5 安全性与清理（增量）
+
+| 核验项 | 结论 | 证据 |
+|---|---|---|
+| Tier 2 trap 与清理 | **合规** | `cleanup()` 现卸载真实挂载点；`teardown_env()` `:76-85` 顺序 umount→remove→detach→rm；实跑后无 dm/loop/mount/`/tmp/fi-t2-*` 残留 |
+| Tier 3 不触碰宿主文件系统/块设备 | **合规** | 仅用 `$WORK=/tmp/fi-t3-XXXXXX` 内 img/initrd/日志与 `go build` 产物；未挂载任何宿主目录；QEMU `-drive file=$IMG,if=virtio` 仅指向临时镜像；VM 内 `/dev/vda` 由 init 挂载；无宿主 LVM/loop/dm 操作 |
+| Tier 3 QEMU 进程清理 | **合规** | `cleanup()` `:15-20` 仅 `kill -9 "$VM_PID"` + `wait`，非 pkill；每条启动路径均有 `power_cut`；实跑后 `pgrep -af '^/usr/libexec/qemu-kvm'` 无输出 |
+| 临时目录清理 | **合规（脚本）** | 实跑后无 `/tmp/fi-t3-*`、无 `/tmp/fi-t2-*`、无 `/tmp/fi-t1-*`；但发现**审查前已存在** `/tmp/fi-vminit`（4.8MB 静态 ELF，早于本次运行），非脚本生成，见 NEW-08 |
+| 脚本语法与边界 | **基本合规** | `bash -n` 通过；Tier 3 工具预检缺 `python3`（后续断言使用），`:40-42` 存在冗余重复 mkfs 代码（见 NEW-09，非阻断） |
+
+### A.6 证明边界诚实性（增量）
+
+- **Tier 3 边界表述诚实**：FI-03 `:52-57` 明示 `QEMU SIGKILL + cache=writeback`、宿主页缓存仍在；`:61` 明确“不证明物理电源丢失、硬件写缓存丢失或真实内核崩溃”；FI-02 `:46` 同样说明 `cache=writeback`、宿主页缓存仍在、物理断电/硬件缓存丢失保持 `UNKNOWN`；FI-01 `:76` 与 MANIFEST `:8` 维持 `UNKNOWN`。未发现把 QEMU 进程 `SIGKILL` 表述为真实物理断电/硬件缓存丢失。
+- **语义保持**：真实物理断电、硬件写缓存丢失、OS 崩溃、真实 syscall 全时序仍为 `UNKNOWN`；T2-3 已从 `NOT COVERED` 转为有脚本、有实测的命令/日志证据（但仅证明列出的注入场景）。
+- **残留措辞**：FI-03 `:65` 仍写“真实 syscall 返回错误”，建议与 `:66` 对齐为“strace 注入的 syscall 返回错误”（NEW-07）；FI-03 `:17` “已确认提交全部持久”处于同一句括号内已限定 `SIGKILL+writeback` 且 `:61` 有边界说明，可接受但建议改为“在 QEMU SIGKILL 下保留”。
+
+### A.7 新问题分级
+
+#### BLOCKING
+
+无（0 项）。
+
+#### NON-BLOCKING
+
+**NEW-06（NON-BLOCKING，MANIFEST 字段内容陈旧/自相矛盾）**
+- **证据**：MANIFEST V4 虽已升版并更新部分字段，但 FI-03 `:101` Blockers/Notes 仍写“T2-3 corrupt_bio_byte 参数解析失败，NOT COVERED”，与 FI-03 V3 `:46` 及实跑 PASS 矛盾；FI-02 `:76` Notes 仅列 3 个 V1 资产，未列 `vminit`/`tier3_vm_powercut.sh`；FI-01 `:49,55` Review Reference “待独立复审”、Notes“Tier 3 需安装 qemu 或外部 VM”已过时；FI-04 `:29,122,131` 仍为 Version `V1`/Notes 未反映增量复审；首屏 `:8` “无独立复审”与已有 FI-04 不一致；本报告追加 V2 后 `:149` 的 FI-04 哈希将不再匹配。
+- **影响**：不影响实测证据，但阶段台账存在自相矛盾的审计描述，验收/提交前应同步。
+- **建议**：更新 FI-03 Notes 为 T2-3 PASS；FI-02 Notes 补列新资产；FI-01/FI-04 更新 Review Reference/Version/Notes；在本次追加后重算 FI-04 哈希并更新 `:29,122,131,149`。
+
+**NEW-07（NON-BLOCKING，其他阶段文档计数/版本/措辞未同步）**
+- **证据**：
+  - FI-03 测试报告 V3 `:8` 首屏仍写“Tier 2（2 场景）”且未提 Tier 3；`:22` 仓库 HEAD 写 `bb5113b`（实际 `0464cfb`）；`:25` 命令仅列 Tier 1/Tier 2（缺 `tier3_vm_powercut.sh`）；`:65` 结论仍写“真实 syscall 返回错误”且未覆盖 T2-3/Tier 3。
+  - FI-02 实施报告 V2 `:15` 关键要点仍写 `tier2_dm_flakey.sh`“2 个场景”（实际 3 场景）。
+  - FI-01 分析文档 V2 头部 `:3` 仍标“版本：V1”；`:10-11` 当前状态/需要你做什么仍为“未执行任何注入实验/VM 级断电需确认是否装 qemu”；§4 `:77-78` 出现两个编号“4.”；§6 `:90-91` 结论仍称 Tier 3“暂不可行/需安装 qemu”。
+  - 同阶段台账 `CHANGELOG.md:8` 仍为 Tier 2 “2 场景”；`STAGES.md:33` 仍为“Tier 1/Tier 2…待用户验收”；`IMPLEMENTATION_STATUS.md:36` 仍写“2 场景”“`corrupt_bio_byte` 未覆盖”。
+- **影响**：核心证据与边界结论不受影响，但多份文档内部计数/版本/状态互相矛盾，降低读者对证据链的信任。
+- **建议**：统一为 Tier 2 3 场景 + Tier 3 2 场景、更新版本号/HEAD/命令/措辞与台账；同步后重算 MANIFEST 哈希。
+
+**NEW-08（NON-BLOCKING，环境残留）**
+- **证据**：审查开始基线即存在 `/tmp/fi-vminit`（`-rwxr-xr-x root root 4832043`，静态链接 ELF，mtime `2026-12-24 18:43:50 +0800`，早于本次脚本运行约 6 分钟），脚本 `tier3_vm_powercut.sh` 构建到 `$WORK/vminit` 并在退出时 `rm -rf "$WORK"`，不是脚本产生的 `/tmp/fi-t3-*` 残留；推测为实施阶段手工构建遗留。
+- **影响**：仅 4.8MB 临时文件，不影响宿主运行；但表明手工验证阶段未彻底清理临时产物。
+- **建议**：删除 `/tmp/fi-vminit`；所有临时构建物放 `$WORK` 并用 trap 清理。
+
+**NEW-09（NON-BLOCKING/NIT，Tier 3 脚本整洁性与观察项）**
+- **证据**：`tier3_vm_powercut.sh:40-42` 在 `rm -f "$IMG"` 前先调用一次 `mkfs.ext4 ... "$IMG" 128M` 及 fallback，随后又无条件 `rm -f; truncate; mkfs.ext4`，前两行属冗余死代码；工具预检 `:25-27` 未包含后续断言依赖的 `python3`；T3-1/T3-2 以 50ms 轮询串口日志触发 `SIGKILL`，断电点存在竞态（本次 T3-1 `max BEGIN=5`，测试报告为 `6`；脚本通过动态记录 ack/begin 与区间断言处理，输出可复现性略弱）；T2-3 报告中 got/want 十六进制值每次运行不同（本次 `0x397f97b9/0x983b3c30` vs 报告 `0xc2c1160b/0x6385bd82`），建议文档说明该值非固定、仅错误类别/offset/walSeq 为稳定不变量；T3-2 断言仅接受 `open_err==""` 且 orders∈{0,1}，若未来在首帧写中途断电出现严格打开拒绝（fail-closed），脚本会判 FAIL 而非记录合法拒绝（实际本次未触发）。
+- **影响**：均不改变本次 PASS 证据与边界；属可维护性/可复现性改进。
+- **建议**：删除 `:40-41` 冗余；工具预检加 `python3`；文档注明竞态与 CRC 值变化；如需覆盖中间态可将 T3-2 的 fail-closed 分支显式纳入并标注。
+
+### A.8 增量结论
+
+**主结论：`CONDITIONAL PASS`（核心验证 PASS；0 BLOCKING）**
+
+- **核心验证 PASS**：实际重跑 Tier 1（4 场景/12 断言）、Tier 2（3 场景/8 断言，含 T2-3 `corrupt_bio_byte`）、Tier 3（2 场景/4 断言）全部退出码 0 并 `ALL PASS`；T2-3 写路径成功、恢复严格打开报 `corrupt WAL`/`crc32 mismatch`（offset 17374 walSeq 13），与测试报告语义一致；Tier 3 在 QEMU `SIGKILL` + `cache=writeback` 下验证了已确认提交保留、恢复后可写并再次断电持久、首提交窗口合法前缀；脚本清理后无 dm/loop/mount/qemu/`/tmp/fi-t*` 残留；生产代码与既有测试零改动；Tier 3 边界表述诚实，物理断电/硬件缓存丢失继续 `UNKNOWN`。
+- **旧问题**：NEW-01、NEW-02、NEW-05 **已关闭**；NEW-03 部分关闭（首屏已改，结论残留）；NEW-04 字段完整性/哈希覆盖已关闭（内容陈旧转为 NEW-06/07）。
+- **条件（均为文档/清理类，不影响实测结论，建议验收/提交前完成）**：
+  1. 同步 NEW-06/NEW-07 的陈旧字段、计数、版本、HEAD、措辞及 `CHANGELOG`/`STAGES`/`IMPLEMENTATION_STATUS`，并在本次审查报告追加后更新 MANIFEST 中 FI-04 版本与哈希；
+  2. 清理 NEW-08 的 `/tmp/fi-vminit`，可选处理 NEW-09 NIT。
+- **统计**：0 BLOCKING；旧 5 项中 3 项关闭、1 项部分关闭、1 项字段关闭内容转新；新增 4 项 NON-BLOCKING（NEW-06～09，其中 NEW-09 为 NIT 级）。
+- **不能误读**：本结论不构成用户验收/阶段验收，不授权 Commit/Push/合并/部署；Tier 3 仅为 QEMU TCG VM 进程 `SIGKILL` + `cache=writeback` 的强制断电，不等于真实物理断电/硬件写缓存丢失/真实内核崩溃，相关语义保持 `UNKNOWN`。
+
+---
+
 ## 变更记录
 
 | 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 新建 Stage 3.9 独立实施审查报告：实跑核验 Tier 1/Tier 2、核对 T1-1/T2-1/T2-2/T2-3 关键观察、安全清理与证明边界、范围规范；记录 5 项 NON-BLOCKING 发现（含 NEW-01 trap 清理路径缺陷）并给出 CONDITIONAL PASS 结论 | 流程要求对 Stage 3.9 故障注入验证做独立只读复审 | 本审查报告文件 | 独立 Reviewer 出具；待用户知悉与决定整改/验收 |
+| V2 | 2026-12-24 | 原地追加「增量复审（补强：T2-3 与 Tier 3）」：独立重跑 Tier 1/Tier 2/Tier 3、核对 T2-3 与 Tier 3 结果/边界/清理/生产代码零改动；记录旧问题 NEW-01/02/05 关闭、NEW-03 部分关闭、NEW-04 转 NEW-06/07；新增 NEW-06～09；结论 CONDITIONAL PASS | 用户 2026-12-24 授权可选补强后要求对 T2-3、Tier 2 断言收紧、Tier 3 与文档更新做独立增量复审 | 仅本审查报告文件（未改其他文件） | 独立 Reviewer 出具；待主会话/用户同步陈旧文档并决定验收 |

@@ -57,6 +57,9 @@ set_table() {
 table_normal() { echo "0 $SECTORS flakey $LOOP 0 1000 0"; }
 table_error_writes() { echo "0 $SECTORS flakey $LOOP 0 0 1000 1 error_writes"; }
 table_drop_writes() { echo "0 $SECTORS flakey $LOOP 0 0 1000 1 drop_writes"; }
+# corrupt_bio_byte syntax: <#feature args=5> corrupt_bio_byte <Nth_byte> <r|w> <value> <bio_flags>
+# WAL frame after 11 bootstrap records starts at file offset 15068 (4K block 3, byte 2780) -> Nth_byte 2781.
+table_corrupt_write() { echo "0 $SECTORS flakey $LOOP 0 0 1000 5 corrupt_bio_byte 2781 w 255 0"; }
 
 setup_env() {
   rm -rf "$WORK/env"; mkdir -p "$WORK/env/mnt"
@@ -98,10 +101,10 @@ if python3 - "$LOGS/t2-1-recover.json" <<'PY2'
 import json,sys
 d=json.load(open(sys.argv[1]))
 e=d["open_err"].lower()
-ok = (d["open_err"] == "" and d["orders_before"] in (0, 1)) or any(k in e for k in ("corrupt", "unsupported", "truncated", "invalid"))
+ok = ("unsupported wal format" in e or "corrupt wal" in e or "truncated" in e) and d["orders_before"] == 0
 sys.exit(0 if ok else 1)
 PY2
-then pass "T2-1 restart yields valid prefix or clean strict rejection"; else fail "T2-1 restart state invalid"; fi
+then pass "T2-1 restart rejects corrupt/partial tail (strict fail-closed)"; else fail "T2-1 restart did not fail closed"; fi
 teardown_env
 
 # T2-2: drop_writes -> device silently drops writes; fsync reports success, data is lost.
@@ -111,28 +114,34 @@ setup_env
 "$HARNESS" setup "$WAL" >"$LOGS/t2-2-setup.json"
 set_table "$(table_drop_writes)"
 timeout 30 "$HARNESS" order "$WAL" >"$LOGS/t2-2.json" 2>"$LOGS/t2-2.err" || true
-assert_json "$LOGS/t2-2.json" 'd["action_err"] == "" and d["orders_after"] >= 1' "T2-2 drop_writes: write path reports success (silent loss surface)"
+assert_json "$LOGS/t2-2.json" 'd["action_err"] == "" and d["orders_after"] == 2 and d["last_applied"] == 13' "T2-2 drop_writes: write path reports success (orders=2, lastApplied=13)"
 echo "  T2-2 order: $(cat "$LOGS/t2-2.json")"
 umount "$WORK/env/mnt" 2>/dev/null || umount -l "$WORK/env/mnt"
 set_table "$(table_normal)"
-if mount "/dev/mapper/$STAGE" "$WORK/env/mnt"; then
-  timeout 30 "$HARNESS" recover "$WAL" >"$LOGS/t2-2-recover.json" 2>"$LOGS/t2-2-recover.err" || true
-  if [ -s "$LOGS/t2-2-recover.json" ]; then
-    echo "  T2-2 recover: $(cat "$LOGS/t2-2-recover.json")"
-    if python3 - "$LOGS/t2-2-recover.json" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1]))
-# Recovery must either succeed with a valid prefix or fail cleanly (no silent empty fallback).
-ok = (d["open_err"] == "" and d["orders_before"] in (0, 1, 2)) or ("corrupt" in d["open_err"].lower()) or ("invalid" in d["open_err"].lower()) or ("unexpected" in d["open_err"].lower()) or ("unsupported" in d["open_err"].lower()) or ("truncated" in d["open_err"].lower()) or ("legacy" in d["open_err"].lower())
-sys.exit(0 if ok else 1)
-PY
-    then pass "T2-2 recovery after dropped writes is a valid prefix or clean rejection"; else echo "  json: $(cat "$LOGS/t2-2-recover.json")"; fail "T2-2 recovery after dropped writes invalid"; fi
-  else
-    fail "T2-2 harness produced no recovery summary"
-  fi
+if ! mount "/dev/mapper/$STAGE" "$WORK/env/mnt"; then
+  fail "T2-2 remount after drop_writes failed"
 else
-  echo "NOTE: T2-2 filesystem mount failed after drop_writes; recording as observed device-level corruption (see logs)"
-  pass "T2-2 mount failure after drop_writes observed (no silent state claim)"
+  timeout 30 "$HARNESS" recover "$WAL" >"$LOGS/t2-2-recover.json" 2>"$LOGS/t2-2-recover.err" || true
+  echo "  T2-2 recover: $(cat "$LOGS/t2-2-recover.json")"
+  assert_json "$LOGS/t2-2-recover.json" 'd["open_err"] == "" and d["orders_before"] == 0 and d["last_applied"] == 11' "T2-2 recovery silently lost acknowledged writes (clean old prefix)"
+fi
+teardown_env
+
+# T2-3: corrupt_bio_byte (write) flips a byte inside the first order WAL frame;
+# the write path reports success but restart strict-open must detect CRC mismatch.
+setup_env
+"$HARNESS" setup "$WAL" >/dev/null
+set_table "$(table_corrupt_write)"
+timeout 30 "$HARNESS" order "$WAL" >"$LOGS/t2-3.json" 2>"$LOGS/t2-3.err" || true
+assert_json "$LOGS/t2-3.json" 'd["action_err"] == "" and d["orders_after"] == 2' "T2-3 corrupt_bio_byte write path reports success (silent corruption)"
+set_table "$(table_normal)"
+umount "$WORK/env/mnt" 2>/dev/null || umount -l "$WORK/env/mnt"
+if ! mount "/dev/mapper/$STAGE" "$WORK/env/mnt"; then
+  fail "T2-3 remount after corruption failed"
+else
+  timeout 30 "$HARNESS" recover "$WAL" >"$LOGS/t2-3-recover.json" 2>"$LOGS/t2-3-recover.err" || true
+  echo "  T2-3 recover: $(cat "$LOGS/t2-3-recover.json")"
+  assert_json "$LOGS/t2-3-recover.json" 'd["open_err"] != "" and ("corrupt wal" in d["open_err"].lower() or "crc32 mismatch" in d["open_err"].lower())' "T2-3 recovery strict-open rejects corrupted WAL frame (CRC mismatch)"
 fi
 teardown_env
 

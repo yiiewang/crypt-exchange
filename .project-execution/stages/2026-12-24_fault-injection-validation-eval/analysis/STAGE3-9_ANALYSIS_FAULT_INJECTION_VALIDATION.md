@@ -1,12 +1,12 @@
 # STAGE3-9_ANALYSIS_FAULT_INJECTION_VALIDATION.md — 真实故障注入验证可行性与评估
 
-> Deliverable ID：`FI-01` · Stage ID：`stage3-9` · 版本：V1 · 日期：2026-12-24
+> Deliverable ID：`FI-01` · Stage ID：`stage3-9` · 版本：V2 · 日期：2026-12-24
 > 类型：`ANALYSIS` · Status：`SUBMITTED`
 > 目的：评估把现有「函数/接口级故障注入 + 子进程 SIGKILL」推进到「syscall 级 / 块设备级 / VM 级断电」验证的可行性、方案与证据边界；本评估不修改代码、不执行故障注入实验。
 
 ## 首屏摘要（面向人）
 
-- **一句话结论**：本机**可以用 `strace` 做 syscall 级故障注入**（strace 5.18 已装，支持 `inject`），**可以用 `dmsetup` + loop 设备做 dm-flakey/dm-error 块设备级故障注入**（root、满权限、loop 0-7 可用、ext4）；**VM 级断电验证目前不具备现成条件**（无 qemu、无 `/dev/kvm`），需要安装 qemu(TCG 很慢)或使用云 VM 单独实验。
+- **一句话结论**：本机**可以用 `strace` 做 syscall 级故障注入**（strace 5.18 已装，支持 `inject`），**可以用 `dmsetup` + loop 设备做 dm-flakey/dm-error 块设备级故障注入**（root、满权限、loop 0-7 可用、ext4）；**VM 级断电验证已具备条件**：已安装 `qemu-kvm 6.2`（`/usr/libexec/qemu-kvm`，无 `/dev/kvm`，使用 TCG），并用宿主内核 + 最小 Go initramfs 完成实验。
 - **当前状态**：只读评估完成；未执行任何注入实验，未修改代码或配置。
 - **需要你做什么**：确认是否进入实施（建议先做 Tier 1 syscall 注入与 Tier 2 dm-flakey 只读/写入错误实验；VM 级断电实验需你确认是否装 qemu 或提供独立 VM）。
 - **关键要点**：
@@ -33,7 +33,7 @@
 | 工具 | `strace 5.18`（支持 `-e inject=...:error=...`）、`dmsetup`、`losetup`、`blockdev`、`mke2fs` | Tier 1/2 工具就绪 |
 | loop 设备 | `/dev/loop0`～`loop7` 存在；`/sys/block` 可见 | Tier 2 可用（需独占空闲 loop 并清理） |
 | 文件系统 | `/`、`/data` 均为 ext4（LVM `vg1-lv1`） | 实验须用独立 loop 文件，**禁止**在 `/`、`/data` 上做破坏性实验 |
-| 虚拟化 | 无 `qemu-system-*`、无 `/dev/kvm`；有 `docker` 26.1.3 | Tier 3 需额外安装 qemu(TCG) 或外部 VM/云主机 |
+| 虚拟化 | 无 `/dev/kvm`；有 `docker` 26.1.3；2026-12-24 已安装 `qemu-kvm 6.2`（`/usr/libexec/qemu-kvm`），宿主内核 `ext4`/`virtio_blk`/`virtio_pci` 为 builtin | Tier 3 可用 QEMU TCG + 宿主 vmlinuz + 最小 Go initramfs 执行 |
 | Go | go1.24.13 | 可用 `go test`/`go build` 在注入环境下运行 |
 
 ## 3. 分层验证方案
@@ -73,7 +73,8 @@
 
 1. **先做 Tier 1**：新增独立验证脚本/集成测试资产（需设计+授权，不改变生产逻辑），将场景 1-5 映射到 HTTP/命令级用例；报告记录命令、注入方式、崩溃前后状态、恢复结果与边界。
 2. **再做 Tier 2（推荐）**：写可回滚的 dm-flakey 脚本（临时 loop + dm 设备 + cleanup trap），只操作独立设备；至少覆盖写入错误、drop_writes、corrupt_bio 三类。
-3. **Tier 3 视需要**：若需更强证据，申请安装 qemu 或外部 VM 授权再执行；报告明确结论边界。
+3. **Tier 3 已实施（2026-12-24 用户授权补强）**：安装 `qemu-kvm`，使用 `/boot/vmlinuz-$(uname -r)` + 最小 Go PID 1 initramfs + virtio ext4 临时盘，运行 `scripts/fault/tier3_vm_powercut.sh`（`SIGKILL` QEMU 模拟 VM 强制断电）。仍不证明真实硬件断电/磁盘写缓存丢失，相关语义保持 `UNKNOWN`。
+4. **T2-3 corrupt_bio_byte 参数格式已核实**：该 feature 的计数参数 `#feature args` 需包含 feature 名称本身（`5 corrupt_bio_byte <Nth_byte> <r|w> <value> <flags>`，`Nth_byte` 从 1 开始）；已据此实现 T2-3。
 4. **文档同步**：结果回写 `STAGE3-9` 测试报告、`IMPLEMENTATION_STATUS.md` 与 `CHANGELOG.md`；保持「真实断电/硬件缓存丢失 `UNKNOWN`」不变。
 
 ## 5. 未决问题 / 风险
@@ -86,7 +87,7 @@
 ## 6. 结论
 
 - **可行且推荐**：Tier 1（syscall 注入）与 Tier 2（loop + dm-flakey）在本机具备工具与权限条件，能以较低成本补强当前仅函数级注入+SIGKILL 的验证缺口。
-- **暂不可行/需条件**：Tier 3 VM 级断电需安装 qemu（无 `/dev/kvm`）或外部 VM；即便执行也仍不证明真实硬件断电/缓存丢失。
+- **Tier 3 已实施（2026-12-24）**：已安装 `qemu-kvm 6.2` 并用 TCG + 宿主内建 `ext4`/`virtio_blk`/`virtio_pci` 完成 QEMU `SIGKILL` 强制断电实验；仍不证明真实物理断电/硬件写缓存丢失（保持 `UNKNOWN`）。
 - 下一步建议：先取得你对 Tier 1/2 实施范围、loop/dm 操作与是否使用 strace 的确认，再进入设计与实施。
 
 ## 变更记录
@@ -94,3 +95,5 @@
 | 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
 |---|---|---|---|---|---|
 | V1 | 2026-12-24 | 新建故障注入可行性与验证评估 | 用户 2026-12-24 选择「故障注入验证评估」 | 只读评估文档，无代码改动 | 待用户确认实施范围 |
+
+| V2 | 2026-12-24 | 补充 T2-3 `corrupt_bio_byte` 参数格式结论（计数含 feature 名 =5）与 Tier 3 已安装 qemu-kvm/TCG 并实施的记录；更新环境表与建议落地顺序 | 用户 2026-12-24 授权可选补强（corrupt_bio_byte、断言收紧、Tier 3、NEW-05） | 评估文档结论与边界；未改代码 | 待复审与用户验收 |

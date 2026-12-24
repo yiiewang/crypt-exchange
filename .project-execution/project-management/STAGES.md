@@ -30,7 +30,7 @@
 | stage3-6 | Stage 3.6 Recovery/Integration | `2026-12-22_stage3-6-recovery-integration` | 已验收并基线冻结（2026-12-24） | `BL-STAGE3-6-INTEGRATION-2026-12-24` | 无（用户决定不补建） |
 | stage3-7 | Stage 3.7 文档迁移（独立治理任务） | `2026-12-24_document-migration` | 已验收并基线冻结（2026-12-24，`DM-20`） | `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（`DM-21`）；迁移变更记录 `BL-MIG-DOC-2026-12-24`、`BL-MIG-DOC-2026-12-24-002` | `.project-execution/stages/2026-12-24_document-migration/MANIFEST.md` |
 | stage3-8 | Stage 3.8 Stage 3.6 最终审查遗留项整改 | `2026-12-24_stage3-6-minor-remediation` | 已验收并基线冻结（2026-12-24，`REM-03`） | `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`（`REM-04`） | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/MANIFEST.md` |
-| stage3-9 | Stage 3.9 故障注入验证评估与实施 | `2026-12-24_fault-injection-validation-eval` | 评估完成；Tier 1/Tier 2 已实施并 PASS，独立复审 CONDITIONAL PASS，待用户验收 | 无正式基线 | `.project-execution/stages/2026-12-24_fault-injection-validation-eval/MANIFEST.md` |
+| stage3-9 | Stage 3.9 故障注入验证评估与实施 | `2026-12-24_fault-injection-validation-eval` | Tier 1/Tier 2/Tier 3 已实施并 PASS（含 T2-3 与 VM 强制断电），两次独立复审 CONDITIONAL PASS（0 BLOCKING），待用户验收 | 无正式基线 | `.project-execution/stages/2026-12-24_fault-injection-validation-eval/MANIFEST.md` |
 
 ## 变更记录
 
