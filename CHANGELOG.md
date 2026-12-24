@@ -41,7 +41,7 @@
 - 移除 Stage 3.4 两事件 Reservation 兼容 Apply 分支（`applyReservationBatch`/`isLegacyReservationBatch` 等），旧形态 Batch 一律拒绝；旧 Reservation 测试更新为拒绝用例与来源键单测。
 - 删除未被任何包引用的遗留 `orderbook` 包及其测试（旧撮合演示实现残留，含无意义 `TODO` 占位）。
 - 移除 `ledger/requestHashBuilder.sumTo` 未使用辅助方法与 `Makefile` 中 `api.example.com` 占位 `curl` 目标。
-- 清理 `AGENTS.md`、`docs/IMPLEMENTATION_STATUS.md`、`docs/STAGE3_6_IMPLEMENTATION_SPEC.md` 中「Stage 3.6 尚无实现/无代码」等与当前工作区矛盾的陈旧表述，统一为进行中状态。
+- 清理 `AGENTS.md`、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/discovery/STAGE3-6_DISCOVERY_LEGACY_IMPLEMENTATION_STATUS_V1.md`、`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/design/STAGE3-6_DESIGN_IMPLEMENTATION_SPEC_V1.md` 中「Stage 3.6 尚无实现/无代码」等与当前工作区矛盾的陈旧表述，统一为进行中状态。
 
 ### Fixed
 - 修复未知 market 下单/查询导致 nil 指针 panic 的问题，统一返回 `400 {"msg":"market not found"}`。

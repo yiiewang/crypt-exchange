@@ -1,0 +1,37 @@
+# STAGES.md — 项目阶段/任务索引
+
+> 文档类型：项目级阶段索引（`Stage ID → 日期主题目录 → 状态/基线 → Manifest`）。
+> 最后核对：2026-12-24。
+
+## 首屏摘要（面向人）
+
+- **一句话结论**：项目阶段目录已按 `YYYY-MM-DD_<topic-slug>/` 规范化为 11 个独立目录；Stage 3.6 已验收并基线冻结，Stage 3.7 文档迁移进行中。
+- **当前状态**：11 个阶段目录；仅 stage3-7 有 `MANIFEST.md`（其余历史阶段按用户 2026-12-24 决定不补建，状态见下表）。
+- **需要你做什么**：无需操作；Commit/Push/部署未授权。
+- **关键要点**：
+  1. Stage 2.1～3.5 为历史已完成阶段，无正式基线记录；Stage 3.6 已验收并基线冻结（`BL-STAGE3-6-INTEGRATION-2026-12-24`）。
+  2. Stage 3.7 为文档迁移治理任务（非功能阶段），其 `MANIFEST.md` 记录 `DM-01`～`DM-19`。
+  3. 历史阶段只有产物、无独立 `MANIFEST.md`；索引与导航以本文件和产物文档自身元数据为准。
+- **未决问题 / 风险**：历史阶段产物状态多以文档自身记录为准，部分 `UNKNOWN`；外部路径引用 `UNKNOWN`。
+
+## 阶段索引
+
+| Stage ID | 主题 | 日期主题目录（相对 `.project-execution/stages/`） | 状态 | Baseline ID | Manifest 路径 |
+|---|---|---|---|---|---|
+| stage2-1 | Stage 2.1 订单持久化架构设计 | `2026-12-16_stage2-1-order-event-persistence` | 历史已完成 | 无正式基线记录 | 无（用户决定不补建） |
+| stage2-2 | Stage 2.2 订单事件模型设计 | `2026-12-16_stage2-2-order-event-model` | 历史已完成 | 无正式基线记录 | 无（用户决定不补建） |
+| stage2-3 | Stage 2.3 持久化与恢复实施/审查 | `2026-12-16_stage2-3-persistence-fault-recovery` | 历史已完成/已通过 | 无正式基线记录 | 无（用户决定不补建） |
+| stage3 | Stage 3 账户账本总体设计（Stage 级） | `2026-12-17_stage3-account-ledger-architecture` | 现行设计契约与历史归档混合 | 部分产物纳入 `BL-STAGE3-6-INTEGRATION-2026-12-24`；无独立基线 | 无（用户决定不补建） |
+| stage3-1 | Stage 3.1 协议/Schema/WAL | `2026-12-18_stage3-1-protocol-schema-wal` | 已验收闭合（2026-12-19） | 无正式基线记录 | 无（用户决定不补建） |
+| stage3-2 | Stage 3.2 Account/Asset/Balance | `2026-12-19_stage3-2-account-asset-balance` | 已验收闭合（2026-12-19） | 无正式基线记录 | 无（用户决定不补建） |
+| stage3-3 | Stage 3.3 Journal/Ledger | `2026-12-19_stage3-3-journal-ledger` | 已验收闭合（2026-12-19） | 无正式基线记录 | 无（用户决定不补建） |
+| stage3-4 | Stage 3.4 Reservation | `2026-12-19_stage3-4-reservation` | 已验收闭合（2026-12-19） | 无正式基线记录 | 无（用户决定不补建） |
+| stage3-5 | Stage 3.5 Funded Order/Settlement | `2026-12-19_stage3-5-funded-order-settlement` | 已验收闭合（2026-12-19） | 无正式基线记录 | 无（用户决定不补建） |
+| stage3-6 | Stage 3.6 Recovery/Integration | `2026-12-22_stage3-6-recovery-integration` | 已验收并基线冻结（2026-12-24） | `BL-STAGE3-6-INTEGRATION-2026-12-24` | 无（用户决定不补建） |
+| stage3-7 | Stage 3.7 文档迁移（独立治理任务） | `2026-12-24_document-migration` | 进行中：目录规范化已执行，待用户验收 | 无正式基线；迁移变更记录 `BL-MIG-DOC-2026-12-24`、`BL-MIG-DOC-2026-12-24-002` | `.project-execution/stages/2026-12-24_document-migration/MANIFEST.md` |
+
+## 变更记录
+
+| 版本 | 日期 | 改了什么 | 为什么改 | 影响范围 | 审查/批准状态 |
+|---|---|---|---|---|---|
+| V1 | 2026-12-24 | 新建项目级阶段索引（11 行）；记录历史阶段不补建 MANIFEST 的用户决定 | 用户 2026-12-24 授权按 project-execution 标准整理文件（`DM-19`） | 项目阶段导航 | 用户授权（直接改；未做增量复审与独立验收） |

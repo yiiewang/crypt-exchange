@@ -4,7 +4,7 @@
 > 建立日期：2026-12-17。
 > 角色更新：2026-12-22 取消「无独立审查者 / 单一 agent」限制，支持多 agent 角色分工与独立审查；用户保留最终验收权。
 > 现行口径：Stage 3 为**单一 schema、无版本概念、无旧数据兼容、无数据迁移**的目标态。
-> 权威关系：`docs/STAGE3_*.md` 定义 Stage 3 目标态设计；`docs/IMPLEMENTATION_STATUS.md` 记录实际完成状态；`docs/ARCHITECTURE_DECISIONS.md` 记录已确定架构决策。源码、设计、实施与验收结论必须分开；发现冲突时先提交差异报告并暂停，不静默改变协议。
+> 权威关系：`.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_ACCOUNT_LEDGER_ARCHITECTURE_V1.md`、`.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_EVENT_SCHEMA_V1.md`、`.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_CANDIDATE_APPLY_V1.md`、`.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/test-plans/STAGE3_TEST_PLAN_ACCOUNT_LEDGER_V1.md` 定义 Stage 3 目标态设计；`.project-execution/project-management/IMPLEMENTATION_STATUS.md` 记录实际完成状态；`.project-execution/architecture/ARCHITECTURE_DECISIONS.md` 记录已确定架构决策。源码、设计、实施与验收结论必须分开；发现冲突时先提交差异报告并暂停，不静默改变协议。
 
 ## 1. 项目定位
 
@@ -108,14 +108,14 @@ ApplyBatch
 
 六份 Stage 3 文档：
 
-1. `docs/STAGE3_ARCHITECTURE.md`
-2. `docs/STAGE3_EVENT_SCHEMA.md`
-3. `docs/STAGE3_APPLY_DESIGN.md`
-4. `docs/STAGE3_MIGRATION_DESIGN.md`（历史归档，不是现行设计契约）
-5. `docs/STAGE3_TEST_PLAN.md`
-6. `docs/STAGE3_FINAL_ARCHITECTURE_REVIEW.md`
+1. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_ACCOUNT_LEDGER_ARCHITECTURE_V1.md`
+2. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_EVENT_SCHEMA_V1.md`
+3. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/design/STAGE3_DESIGN_CANDIDATE_APPLY_V1.md`
+4. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/retrospective/STAGE3_RETROSPECTIVE_MIGRATION_DESIGN_ARCHIVED_V1.md`（历史归档，不是现行设计契约）
+5. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/test-plans/STAGE3_TEST_PLAN_ACCOUNT_LEDGER_V1.md`
+6. `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/review-reports/STAGE3_DESIGN_REVIEW_ARCHITECTURE_CONSISTENCY_V1.md`
 
-现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2、Stage 3.3 与 Stage 3.4 首版已按规格实施并经用户最终验收闭合（2026-12-19）；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合；Stage 3.6 实施进行中（基础切片已完成并测试通过，未验收、未 Commit）；实际状态以 `docs/IMPLEMENTATION_STATUS.md` 为准。
+现行设计已统一为单一 schema 目标态：无版本字段、无版本分派、无旧数据兼容、无数据迁移、无离线历史导入。Stage 3.1、Stage 3.2、Stage 3.3 与 Stage 3.4 首版已按规格实施并经用户最终验收闭合（2026-12-19）；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合；Stage 3.6 实施进行中（基础切片已完成并测试通过，未验收、未 Commit）；实际状态以 `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 为准。
 
 ### 5.3 后续路线建议（历史建议，不代表已授权）
 
@@ -124,7 +124,7 @@ ApplyBatch
 3. Stage 3.3 — Journal / Ledger：首版实现完成（`ledger` 包：Journal/Posting/Credit、模拟入账 Batch、用户/系统余额投影），已本地提交 `8ab1476`、未 Push，并经用户最终验收（2026-12-19）闭合。
 4. Stage 3.4 — Reservation：首版实现完成（`ledger` 包：Reservation/ReservationEntry、Funding/Cancel 模板、Consumed/Released/Cancel、`Balance.Reserved` 汇总），已本地提交 `4919beb`、未 Push，并经用户最终验收（2026-12-19）闭合。
 5. Stage 3.5 — Funded Order / Settlement：首版实现完成（`ledger` 交易状态与 Settlement Apply + `matching` Planner），已本地提交 `dde668f`、未 Push，并经用户最终验收（2026-12-19）闭合。
-6. Stage 3.6 — Recovery / Integration：规格已确认用于实现（`docs/STAGE3_6_IMPLEMENTATION_SPEC.md`），基础切片（`wal.OpenStrict`、`ledger` Cursors/Idempotency/RequestHash/Genesis/CXS3 Snapshot）已有未提交代码与测试；Apply 游标/幂等接线、3.4 兼容分支移除与 matching Planner 幂等元数据已完成；管理命令 Planner、engine/HTTP 切换与 Recovery 待实施，未验收；无迁移目标。
+6. Stage 3.6 — Recovery / Integration：规格已确认用于实现（`.project-execution/stages/2026-12-22_stage3-6-recovery-integration/design/STAGE3-6_DESIGN_IMPLEMENTATION_SPEC_V1.md`），基础切片（`wal.OpenStrict`、`ledger` Cursors/Idempotency/RequestHash/Genesis/CXS3 Snapshot）已有未提交代码与测试；Apply 游标/幂等接线、3.4 兼容分支移除与 matching Planner 幂等元数据已完成；管理命令 Planner、engine/HTTP 切换与 Recovery 待实施，未验收；无迁移目标。
 
 ## 6. 角色与审查机制（支持多 agent 分工）
 
@@ -199,8 +199,8 @@ ApplyBatch
 - Stage 3.1 已由 `fa1a947` 本地提交并经用户最终验收（2026-12-19）闭合；payload DTO 与 `AssetID` 校验已修正，旧 Append/旧 Codec 按 §3.4 登记为过渡例外。
 - Stage 3.2 首版实现新增 `ledger` 包：Account/Asset/SystemControl、Clone/不变量与 `ApplyBatch`；Balance 仍为空投影；未修改 `domain`/`engine`/`wal`；已本地提交 `d4187e4`、未 Push，并经用户最终验收（2026-12-19）闭合。
 - 全量测试、race、vet 与 `git diff --check` 已实际通过，`ledger` 覆盖率 54.5%、`matching` 覆盖率 79.9%；Stage 3.3 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `8ab1476`；Stage 3.4 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `4919beb`；Stage 3.5 首版实现完成并已由用户最终验收（2026-12-19）闭合、已本地提交 `dde668f`；Stage 3.6 基础实现完成（`wal.OpenStrict`、Codec 标识约束、`ledger` Cursors/IdempotencyIndex/RequestHash/Genesis 配置一致性、CXS3 Snapshot 编解码与原子保存，测试通过）；管理命令 Planner、engine/HTTP 切换、Recovery 与 Migration 仍未完成；在线 `commitBatch` 切换未做。
-- `docs/STAGE3_MIGRATION_DESIGN.md`、`docs/STAGE3_1_IMPLEMENTATION_REPORT.md`、`docs/STAGE3_1_SPEC_CLOSURE_REPORT.md` 均为历史归档，不是现行契约或验收证据。
-- `docs/IMPLEMENTATION_STATUS.md` 记录当前代码、测试和工作区真实状态；`docs/ARCHITECTURE_DECISIONS.md` 记录现行决策。
+- `.project-execution/stages/2026-12-17_stage3-account-ledger-architecture/retrospective/STAGE3_RETROSPECTIVE_MIGRATION_DESIGN_ARCHIVED_V1.md`、`.project-execution/stages/2026-12-18_stage3-1-protocol-schema-wal/implementation-reports/STAGE3-1_IMPLEMENTATION_REPORT_VERSIONED_PROTOCOL_ARCHIVED_V1.md`、`.project-execution/stages/2026-12-18_stage3-1-protocol-schema-wal/retrospective/STAGE3-1_RETROSPECTIVE_SPEC_CLOSURE_ARCHIVED_V1.md` 均为历史归档，不是现行契约或验收证据。
+- `.project-execution/project-management/IMPLEMENTATION_STATUS.md` 记录当前代码、测试和工作区真实状态；`.project-execution/architecture/ARCHITECTURE_DECISIONS.md` 记录现行决策。
 - `README.md` 仍为早期项目描述，与当前架构不一致；修正需要单独授权。
 - 2026-12-22 起取消「无独立审查者 / 单一 agent」限制，支持多 agent 角色分工与独立审查；同一 agent 自审仍须标注非独立；用户保留最终验收权。
 
