@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- 新增故障注入验证资产 `scripts/fault/harness/main.go`、`scripts/fault/tier1_syscall_faults.sh`、`scripts/fault/tier2_dm_flakey.sh`：支持 `strace -e inject` syscall 故障注入（WAL fsync EIO、Snapshot 临时文件/目录 fsync EIO、rename EIO）与隔离 loop+dm-flakey 块设备注入（`error_writes`、`drop_writes`）；执行 Tier 1 4 场景与 Tier 2 2 场景全部 PASS，证据与边界见 Stage 3.9 测试报告。
 - `ledger.ApplyBatch` 正式接入 Stage 3.6 游标与幂等状态：强制校验 `requestId`/`idempotencyKey`/`clientId`/`RequestHash` 字段与字符集、`Scope == CommandType`、`ResultKind`/Result Union/ManagementResult 与事件 payload 逐项一致、ResponseSummary 精确映射（成功 `200/OK`，OrderRejected `400/REJECTED/INSUFFICIENT_LIQUIDITY`）；校验 WAL/Command/首事件序列接续游标、各类别 ID 从 `Next*ID` 连续分配并推进 `Cursors`（含溢出拒绝）、静态游标不变量（`Cursors.ValidateState`）、`IdempotencyIndex` 新 Key 唯一与 `MaxIdempotencyEntries` 上限（`ErrResourceLimit`）；Apply 结束时将完整 `IdempotencyRecord` 随 Candidate 原子写入 Index；恢复 `SIMULATED_CREDIT` 的 `SourceID == CreditID` 校验。
 - `matching.PlanLimit`/`PlanMarket`/`PlanCancel` 接入真实幂等元数据：`PlaceInput`/`CancelInput` 新增 `ClientID`、`IdempotencyKey`、`RequestHash`，缺省时按规范 `RequestHash` 函数计算；删除伪造 `plan-%d` Key 与零 Hash，按命令生成确定性 `IdempotencyResult`（含非 nil `matchesSummary` 与 Rejected Summary）；`CANCEL` 强制 `AccountID != 0` 且必须匹配订单账户。
 - 新增 `ledger/batch_validation_test.go` 覆盖游标连续性/推进、幂等索引持久化与容量上限、重复 Key 拒绝、Result/字段校验与 `SourceID == CreditID`。
