@@ -8,7 +8,8 @@
 - **Current Baseline ID**：`BL-STAGE3-6-INTEGRATION-2026-12-24`
 - **Stage**：Stage 3.6 Recovery / Integration（`crypt-exchange`）
 - **Freeze Time**：2026-12-24（用户最终验收后）
-- **Base Commit**：`dde668f5dc97990a0eec374cf320f4d44f5cf556`（Stage 3.5 提交）；本基线纳入的改动位于其后本地提交
+- **Base Commit**：`dde668f5dc97990a0eec374cf320f4d44f5cf556`（Stage 3.5 提交）
+- **Baseline Commit**：`62de503`（Stage 3.6 主提交，已推送 `origin/stage3-design`，2026-12-24）
 - **Baseline Record**：`docs/stages/stage3/stage3-6/baseline/STAGE3-6_BASELINE_INTEGRATION_V1.md`
 - **Status**：`BASELINED`（Stage 3.6 最终验收通过并记录基线；真实断电等未证明事项保持 `UNKNOWN`）
 

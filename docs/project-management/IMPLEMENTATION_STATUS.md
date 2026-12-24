@@ -11,7 +11,7 @@
 | 当前阶段 | Stage 3.6 Recovery / Integration — **已完成并用户验收**（P5+P6 最终验收 `DR-STAGE3-6-FINAL-2026-12-24`） |
 | 运行模式 | FLEXIBLE（2026-12-24 起；任务授权 `TA-STAGE3-6-P5P6-2026-12-23` 已 EXPIRED） |
 | 当前基线 | `BL-STAGE3-6-INTEGRATION-2026-12-24`（`docs/stages/stage3/stage3-6/baseline/STAGE3-6_BASELINE_INTEGRATION_V1.md`） |
-| 基线提交/推送 | 用户单独授权 Commit/Push（L3）；提交代码以本地提交与 `origin/stage3-design` 为准；未执行部署 |
+| 基线提交/推送 | 主提交 `62de503`（`Implement Stage 3.6 recovery and integration`）已提交并推送 `origin/stage3-design`（2026-12-24）；基线/状态文档随本次基线补提交；部署未授权 |
 | 外部独立审查 | 各设计/实施审查均由独立 Reviewer agent 完成并记录独立性声明（见 `docs/stages/stage3/stage3-6/review-reports/`） |
 
 ## 2. 阶段与任务成果

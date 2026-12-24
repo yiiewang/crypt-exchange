@@ -4,7 +4,8 @@
 > **Baseline ID**：`BL-STAGE3-6-INTEGRATION-2026-12-24`
 > **Stage / Sub-stage**：Stage 3.6 Recovery / Integration（`docs/stages/stage3/stage3-6/`）
 > **Freeze Time**：2026-12-24（用户最终验收确认后；精确时刻 UNKNOWN）
-> **Base Commit**：`dde668f5dc97990a0eec374cf320f4d44f5cf556`（Stage 3.5 提交）；本基线纳入的改动位于其后本地提交（见 git 历史）
+> **Base Commit**：`dde668f5dc97990a0eec374cf320f4d44f5cf556`（Stage 3.5 提交）
+> **Baseline Commit**：`62de503`（`Implement Stage 3.6 recovery and integration`；已推送 `origin/stage3-design`，2026-12-24）
 > **Acceptance / Authorization**：`docs/stages/stage3/stage3-6/decisions/STAGE3-6_DECISION_RECORD_FINAL_ACCEPTANCE_BASELINE_COMMIT_PUSH_V1.md`（`DR-STAGE3-6-FINAL-2026-12-24`，用户接受 P5+P6 最终验收，并单独授权基线记录、Git Commit、Git Push）
 
 ## 1. 基线范围与纳入产物
