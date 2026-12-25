@@ -33,7 +33,7 @@
 - 真实断电/硬件缓存丢失/OS/网络文件系统语义保持 `UNKNOWN`；真实 syscall 故障注入、仓库外调用方保持 `UNKNOWN`/`NOT COVERED`。
 
 ## 4. 已知非阻塞问题与后续入口
-- 故障注入验证（Stage 3.9，2026-12-24）：已实施 Tier 1（`strace` syscall 注入，4 场景）、Tier 2（loop+dm-flakey，3 场景，含 `corrupt_bio_byte`）与 Tier 3（QEMU TCG VM 强制断电，2 场景）并全部 PASS；两次独立复审 CONDITIONAL PASS（0 BLOCKING）；真实物理断电/硬件缓存丢失仍为 `UNKNOWN`。
+- 故障注入验证（Stage 3.9，2026-12-24）：已实施 Tier 1（`strace` syscall 注入，4 场景）、Tier 2（loop+dm-flakey，3 场景，含 `corrupt_bio_byte`）与 Tier 3（QEMU TCG VM 强制断电，2 场景）并全部 PASS；两次独立复审 CONDITIONAL PASS（0 BLOCKING）；已验收并冻结阶段基线 `BL-STAGE3-9-FAULT-INJECTION-2026-12-24`（`FI-06`）；真实物理断电/硬件缓存丢失仍为 `UNKNOWN`。
 
 - 后续验证评估（2026-12-24，只读评估，未执行）：真实断电/硬件缓存丢失/OS/网络文件系统语义需虚拟机/基础设施工况，当前为 `UNKNOWN`；可优先补充 VM 级掉电与 syscall 故障注入实验环境评估；部署需另行授权，当前仅有 `WAL_PATH` 与默认 `:3000` 监听配置，尚未设计进程管理器/备份/监控/鉴权。
 

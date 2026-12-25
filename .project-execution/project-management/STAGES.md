@@ -5,7 +5,7 @@
 
 ## 首屏摘要（面向人）
 
-- **一句话结论**：项目阶段目录已按 `YYYY-MM-DD_<topic-slug>/` 规范化为 13 个独立目录；Stage 3.6、Stage 3.7 文档迁移与 Stage 3.8 遗留项整改均已验收并基线冻结，Stage 3.9 故障注入验证评估进行中。
+- **一句话结论**：项目阶段目录已按 `YYYY-MM-DD_<topic-slug>/` 规范化为 13 个独立目录；Stage 3.6、Stage 3.7 文档迁移、Stage 3.8 遗留项整改与 Stage 3.9 故障注入验证均已验收并基线冻结。
 - **当前状态**：13 个阶段目录；Stage 3.7 已验收并冻结阶段基线 `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`；仅 stage3-7 有 `MANIFEST.md`（其余历史阶段按用户 2026-12-24 决定不补建）。
 - **需要你做什么**：无需操作；Commit/Push/部署未授权。
 - **关键要点**：
@@ -30,7 +30,7 @@
 | stage3-6 | Stage 3.6 Recovery/Integration | `2026-12-22_stage3-6-recovery-integration` | 已验收并基线冻结（2026-12-24） | `BL-STAGE3-6-INTEGRATION-2026-12-24` | 无（用户决定不补建） |
 | stage3-7 | Stage 3.7 文档迁移（独立治理任务） | `2026-12-24_document-migration` | 已验收并基线冻结（2026-12-24，`DM-20`） | `BL-STAGE3-7-DOC-MIGRATION-2026-12-24`（`DM-21`）；迁移变更记录 `BL-MIG-DOC-2026-12-24`、`BL-MIG-DOC-2026-12-24-002` | `.project-execution/stages/2026-12-24_document-migration/MANIFEST.md` |
 | stage3-8 | Stage 3.8 Stage 3.6 最终审查遗留项整改 | `2026-12-24_stage3-6-minor-remediation` | 已验收并基线冻结（2026-12-24，`REM-03`） | `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`（`REM-04`） | `.project-execution/stages/2026-12-24_stage3-6-minor-remediation/MANIFEST.md` |
-| stage3-9 | Stage 3.9 故障注入验证评估与实施 | `2026-12-24_fault-injection-validation-eval` | Tier 1/Tier 2/Tier 3 已实施并 PASS（含 T2-3 与 VM 强制断电），两次独立复审 CONDITIONAL PASS（0 BLOCKING），待用户验收 | 无正式基线 | `.project-execution/stages/2026-12-24_fault-injection-validation-eval/MANIFEST.md` |
+| stage3-9 | Stage 3.9 故障注入验证评估与实施 | `2026-12-24_fault-injection-validation-eval` | 已验收并基线冻结（2026-12-24，`FI-05`） | `BL-STAGE3-9-FAULT-INJECTION-2026-12-24`（`FI-06`） | `.project-execution/stages/2026-12-24_fault-injection-validation-eval/MANIFEST.md` |
 
 ## 变更记录
 
@@ -41,3 +41,4 @@
 | V3 | 2026-12-24 | 新增 stage3-8 行（Stage 3.6 遗留项整改） | 用户 2026-12-24 授权修复 Stage 3.6 全部遗留项 | 阶段索引 | 用户授权 |
 | V4 | 2026-12-24 | stage3-8 状态更新为已验收并基线冻结，登记 `BL-STAGE3-8-MINOR-REMEDIATION-2026-12-24`；摘要更新为 12 个目录 | 用户 2026-12-24 验收并授权冻结基线（`REM-03`/`REM-04`） | stage3-8 索引与摘要 | 用户验收授权 |
 | V5 | 2026-12-24 | 新增 stage3-9 行（故障注入验证评估）；摘要更新为 13 个目录 | 用户 2026-12-24 选择「故障注入验证评估」 | 阶段索引 | 待用户确认实施范围 |
+| V6 | 2026-12-24 | stage3-9 状态更新为已验收并基线冻结，登记 `BL-STAGE3-9-FAULT-INJECTION-2026-12-24`；摘要更新 | 用户 2026-12-24 验收并授权冻结基线（`FI-05`/`FI-06`） | stage3-9 索引与摘要 | 用户验收授权 |
