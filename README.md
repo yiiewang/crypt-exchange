@@ -11,7 +11,7 @@
 - **Idempotency**：幂等记录、请求哈希与永久保留 Index 随状态持久化并参与恢复。
 - **Account & Ledger**：Account/Asset/SystemControl、Journal/Posting/Credit、Balance 投影、Reservation、订单与 Settlement 状态、管理/模拟入账/资金模式 Planner。
 - **Matching Planner**：限价/市价/撤单/管理命令的确定性规划与幂等元数据。
-- **HTTP API**：`GET /book/:market`、`POST /order`、`DELETE /order/:id`。
+- **HTTP API**：`GET /book/{market}`、`POST /order`、`DELETE /order/{id}`。
 
 ## 目录结构
 

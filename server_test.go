@@ -27,7 +27,7 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	limitHeaders := authHeaders("http-limit-key")
 	limitBodyStr := limitBody(3, "persist-bid", true, "10", "10000")
@@ -70,7 +70,7 @@ func TestHTTPPersistenceAndIdempotencyAcrossRestart(t *testing.T) {
 		t.Fatalf("restart NewExchangeWithWAL: %v", err)
 	}
 	t.Cleanup(func() { _ = ex.CloseWithError() })
-	e = newEchoWithExchange(ex)
+	e = newHTTPHandlerWithExchange(ex)
 	rec = doHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("book after restart status=%d body=%s", rec.Code, rec.Body.String())
@@ -132,7 +132,7 @@ func TestHTTPBusinessRejectionDoesNotWriteWAL(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	// Unknown account rejection is command-level, not fail-stop.
 	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(99, "no-acct", true, "1", "10000"), authHeaders("biz-noacct")); rec.Code != http.StatusBadRequest {
@@ -315,7 +315,7 @@ func TestServeListenerShutdownStopsHTTPThenClosesWAL(t *testing.T) {
 		t.Fatalf("restart after shutdown: %v", err)
 	}
 	t.Cleanup(func() { _ = ex2.CloseWithError() })
-	e2 := newEchoWithExchange(ex2)
+	e2 := newHTTPHandlerWithExchange(ex2)
 	rec := doHTTP(t, e2, http.MethodGet, "/book/ETH", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("recovered book status=%d body=%s", rec.Code, rec.Body.String())

@@ -13,30 +13,25 @@ import (
 	"github.com/cloakscn/crypto-exchange/engine"
 	"github.com/cloakscn/crypto-exchange/ledger"
 	"github.com/cloakscn/crypto-exchange/wal"
-	"github.com/labstack/echo"
 )
 
 const rootBootstrapWALRecords = 11
 
-func newTestServer(t *testing.T) (*echo.Echo, *Exchange) {
+func newTestServer(t *testing.T) (http.Handler, *Exchange) {
 	t.Helper()
-	e := echo.New()
-	e.HTTPErrorHandler = httpErrorHandler
 	ex := NewExchange()
 	t.Cleanup(ex.Close)
 	bootstrapTradingExchange(t, ex)
-	registerRoutes(e, ex)
-	return e, ex
+	return newHTTPHandlerWithExchange(ex), ex
 }
 
-func newEchoWithExchange(ex *Exchange) *echo.Echo {
-	e := echo.New()
-	e.HTTPErrorHandler = httpErrorHandler
-	registerRoutes(e, ex)
-	return e
+func newHTTPHandlerWithExchange(ex *Exchange) http.Handler {
+	mux := http.NewServeMux()
+	registerRoutes(mux, ex)
+	return mux
 }
 
-func doHTTP(t *testing.T, e *echo.Echo, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
+func doHTTP(t *testing.T, e http.Handler, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -118,6 +113,28 @@ func strictWALRecordsForRoot(t *testing.T, path string, cfg engine.EngineConfig)
 		t.Fatalf("WAL close: %v", closeErr)
 	}
 	return records
+}
+
+func TestHTTPRouterNotFoundAndMethodNotAllowed(t *testing.T) {
+	e, _ := newTestServer(t)
+
+	if rec := doHTTP(t, e, http.MethodGet, "/unknown", "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown route status = %d, want 404", rec.Code)
+	}
+	if rec := doHTTP(t, e, http.MethodPut, "/order", "", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("PUT /order status = %d, want 405", rec.Code)
+	} else if allow := rec.Header().Get("Allow"); !strings.Contains(allow, "POST") {
+		t.Fatalf("PUT /order Allow = %q, want contains POST", allow)
+	}
+	if rec := doHTTP(t, e, http.MethodPost, "/book/ETH", "", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /book status = %d, want 405", rec.Code)
+	}
+	if rec := doHTTP(t, e, http.MethodGet, "/book/ETH/extra", "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("nested book route status = %d, want 404", rec.Code)
+	}
+	if rec := doHTTP(t, e, http.MethodGet, "/book/ETH/", "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("trailing slash book route status = %d, want 404", rec.Code)
+	}
 }
 
 func TestHTTPOrderLifecycleAndBookFormat(t *testing.T) {
@@ -412,7 +429,7 @@ func TestStage36HTTPRequiredMetadataRejected(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	baseBody := func(accountRaw, cid, extra string) string {
 		return fmt.Sprintf(`{"type":"LIMIT","bid":true,"size":1,"price":10000,"market":"ETH","accountId":%s,"clientOrderId":%q%s}`,
@@ -512,7 +529,7 @@ func TestStage36HTTPPlaceAccountAndClientOrderID(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	body := `{"type":"LIMIT","bid":true,"size":1,"price":10000,"market":"ETH","accountId":2,"clientOrderId":"body-cid-1","idempotencyKey":"body-key-1","clientId":"body-client","requestId":"body-req-1"}`
 	rec := doHTTP(t, e, http.MethodPost, "/order", body, nil)
@@ -575,7 +592,7 @@ func TestStage36HTTPUseNumberPrecisionUsesInstanceBinding(t *testing.T) {
 	}
 	t.Cleanup(ex.Close)
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	body := limitBody(2, "custom-cid", true, "10.000", "10.501")
 	rec := doHTTP(t, e, http.MethodPost, "/order", body, authHeaders("custom-prec"))
@@ -611,7 +628,7 @@ func TestStage36HTTPCancelAccountHeaderAndReplay(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(2, "cancel-ask", false, "5", "11000"), authHeaders("cancel-place-1")); rec.Code != http.StatusOK {
 		t.Fatalf("place ask status=%d body=%s", rec.Code, rec.Body.String())
@@ -675,7 +692,7 @@ func TestStage36HTTPIdempotentReplayAndResponseLoss(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(2, "loss-ask", false, "5", "11000"), authHeaders("loss-ask")); rec.Code != http.StatusOK {
 		t.Fatalf("ask status=%d body=%s", rec.Code, rec.Body.String())
@@ -732,7 +749,7 @@ func TestStage36HTTPConflictNoWAL(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	if rec := doHTTP(t, e, http.MethodPost, "/order", limitBody(2, "conflict-http", true, "1", "10000"), authHeaders("http-conflict-key")); rec.Code != http.StatusOK {
 		t.Fatalf("place status=%d body=%s", rec.Code, rec.Body.String())
@@ -767,7 +784,7 @@ func TestStage36HTTPBookSnapshot(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	rec := doHTTP(t, e, http.MethodGet, "/book/ETH", "", nil)
 	if rec.Code != http.StatusOK {
@@ -813,7 +830,7 @@ func TestStage36HTTPCancelOrderIDParseBoundaries(t *testing.T) {
 		t.Fatalf("NewExchangeWithWAL: %v", err)
 	}
 	bootstrapTradingExchange(t, ex)
-	e := newEchoWithExchange(ex)
+	e := newHTTPHandlerWithExchange(ex)
 
 	ids := []string{"0", "-1", "+1", "1.0", "1e2", "abc", "18446744073709551616", "18446744073709551615", "1"}
 	for i, id := range ids {

@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
-
-	"github.com/labstack/echo"
 )
 
 func defaultWALPath() string {
@@ -22,10 +20,12 @@ func defaultWALPath() string {
 	return filepath.Join("data", "wal", "wal.log")
 }
 
-func registerRoutes(e *echo.Echo, ex *Exchange) {
-	e.GET("/book/:market", ex.handleGetBook)
-	e.POST("/order", ex.handlePlaceOrder)
-	e.DELETE("/order/:id", ex.cancelOrder)
+// registerRoutes wires the HTTP API on a standard net/http ServeMux using
+// Go 1.22+ method/path patterns. It replaces the previous echo v3 router.
+func registerRoutes(mux *http.ServeMux, ex *Exchange) {
+	mux.HandleFunc("GET /book/{market}", ex.handleGetBook)
+	mux.HandleFunc("POST /order", ex.handlePlaceOrder)
+	mux.HandleFunc("DELETE /order/{id}", ex.cancelOrder)
 }
 
 func runServer(addr, walPath string) error {
@@ -60,10 +60,9 @@ func runServerWithConfig(addr, walPath string, cfg ExchangeConfig) error {
 // it first shuts down the HTTP server (stop accepting requests, wait for active
 // handlers), then closes the Engine and WAL.
 func serveListener(ln net.Listener, ex *Exchange, stop <-chan struct{}) error {
-	e := echo.New()
-	e.HTTPErrorHandler = httpErrorHandler
-	registerRoutes(e, ex)
-	srv := &http.Server{Handler: e}
+	mux := http.NewServeMux()
+	registerRoutes(mux, ex)
+	srv := &http.Server{Handler: mux}
 
 	serveErrCh := make(chan error, 1)
 	go func() {
